@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -198,10 +200,35 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
         lang: nameLang,
         explainLang: explainLang,
       );
-      if (identical(_explanation, request)) _loadedExplanation = text;
+      if (identical(_explanation, request)) {
+        _loadedExplanation = text;
+        unawaited(_fillSavedFavorite());
+      }
       return text;
     });
     return _explanation = request;
+  }
+
+  /// 별을 먼저 누른 뒤에 AI 추천 이유나 주변 시설이 도착하면, 저장해 둔 즐겨찾기에도 채워 넣는다.
+  /// 채워 넣지 않으면 즐겨찾기에서 열 때 "저장된 AI 추천 이유가 없어요"로 남는다.
+  Future<void> _fillSavedFavorite() async {
+    if (widget.savedMeeting != null) return;
+    final request = _result;
+    try {
+      final data = await request;
+      if (!identical(request, _result)) return; // 그 사이 결과를 다시 불러왔으면 건너뛴다
+      await FavoriteMeetings.fillMissing(
+        FavoriteMeeting(
+          criteria: widget.criteria,
+          result: data.$1,
+          lines: data.$2,
+        ).key,
+        explanation: _loadedExplanation,
+        facilities: _loadedFacilities ?? const [],
+      );
+    } catch (_) {
+      // 추천 결과를 받지 못했으면 저장한 것도 없다.
+    }
   }
 
   void _retry() {
@@ -263,6 +290,8 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
       facilities: _loadedFacilities ?? const [],
     );
     final saved = await FavoriteMeetings.setSaved(meeting, shouldSave);
+    // 저장하는 사이에 도착한 AI 추천 이유·주변 시설이 있으면 마저 채운다.
+    if (saved && shouldSave) unawaited(_fillSavedFavorite());
     if (!mounted) return;
     if (!saved) {
       _showMessage(_t('즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.'));
@@ -808,7 +837,10 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
       _loadedFacilities = null;
       late final Future<List<Facility>> request;
       request = _client.facilities(stationId, lang).then((items) {
-        if (identical(_facilityList, request)) _loadedFacilities = items;
+        if (identical(_facilityList, request)) {
+          _loadedFacilities = items;
+          unawaited(_fillSavedFavorite());
+        }
         return items;
       });
       _facilityList = request;

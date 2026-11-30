@@ -112,26 +112,64 @@ class FavoriteMeetings {
   static bool contains(String key) =>
       items.value.any((meeting) => meeting.key == key);
 
-  static Future<bool> setSaved(FavoriteMeeting meeting, bool saved) {
+  static Future<bool> setSaved(FavoriteMeeting meeting, bool saved) =>
+      _queue(() async {
+        final key = meeting.key;
+        if (contains(key) == saved) return true;
+        await _save([
+          if (saved) meeting,
+          ...items.value.where((entry) => entry.key != key),
+        ]);
+        return true;
+      });
+
+  /// 이미 저장한 모임역에, 나중에 도착한 AI 추천 이유와 주변 시설을 채워 넣는다.
+  /// 별을 먼저 누르면 그 둘이 빈 채로 저장되기 때문이다 (AI 추천 이유는 5~11초 걸릴 때가 있다).
+  /// 저장하지 않은 모임역이거나 이미 채워진 값은 건드리지 않는다.
+  static Future<bool> fillMissing(
+    String key, {
+    String? explanation,
+    List<Facility> facilities = const [],
+  }) {
+    if (!contains(key)) return Future.value(true);
+    return _queue(() async {
+      final index = items.value.indexWhere((entry) => entry.key == key);
+      if (index < 0) return true;
+      final old = items.value[index];
+      final addExplanation = old.explanation == null && explanation != null;
+      final addFacilities = old.facilities.isEmpty && facilities.isNotEmpty;
+      if (!addExplanation && !addFacilities) return true;
+      final updated = [...items.value];
+      updated[index] = FavoriteMeeting(
+        criteria: old.criteria,
+        result: old.result,
+        lines: old.lines,
+        explanation: old.explanation ?? explanation,
+        facilities: addFacilities ? facilities : old.facilities,
+      );
+      await _save(updated);
+      return true;
+    });
+  }
+
+  // 저장 요청이 겹쳐도 누른 순서대로 하나씩 처리한다.
+  static Future<bool> _queue(Future<bool> Function() change) {
     final result = _pending.then((_) async {
       try {
         if (!_loaded && !await initialize()) return false;
-        final key = meeting.key;
-        if (contains(key) == saved) return true;
-        final updated = [
-          if (saved) meeting,
-          ...items.value.where((entry) => entry.key != key),
-        ];
-        await _storage!.setStringList(_storageKey, [
-          for (final entry in updated) jsonEncode(entry.toJson()),
-        ]);
-        items.value = List<FavoriteMeeting>.unmodifiable(updated);
-        return true;
+        return await change();
       } catch (_) {
         return false;
       }
     });
     _pending = result.then<void>((_) {});
     return result;
+  }
+
+  static Future<void> _save(List<FavoriteMeeting> updated) async {
+    await _storage!.setStringList(_storageKey, [
+      for (final entry in updated) jsonEncode(entry.toJson()),
+    ]);
+    items.value = List<FavoriteMeeting>.unmodifiable(updated);
   }
 }
