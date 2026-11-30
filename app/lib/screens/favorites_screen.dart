@@ -551,7 +551,8 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
             icon: Icons.map_outlined,
             selected: false,
             onPressed: () {
-              Navigator.of(context).push(
+              // 즐겨찾기 ↔ 노선도는 화면을 쌓지 않고 바꿔 끼운다 (뒤로가기 한 번이면 이전 화면).
+              Navigator.of(context).pushReplacement(
                 MaterialPageRoute<void>(
                   builder: (context) => const SubwayMapScreen(),
                 ),

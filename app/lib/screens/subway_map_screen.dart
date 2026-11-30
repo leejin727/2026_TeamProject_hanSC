@@ -412,19 +412,29 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
             constraints: const BoxConstraints(maxWidth: 480),
             child: Column(
               children: [
+                // 다른 화면과 같은 머리줄: 뒤로가기 + 가운데 제목
                 Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 20,
-                  ),
-                  child: Text(
-                    _t('노선도'),
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: _textColor,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                    ),
+                  padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        tooltip: _t('뒤로가기'),
+                        icon: const Icon(Icons.chevron_left, color: _navy),
+                      ),
+                      Expanded(
+                        child: Text(
+                          _t('노선도'),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: _textColor,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 48),
+                    ],
                   ),
                 ),
                 Padding(
@@ -714,7 +724,8 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
             icon: Icons.star_border_rounded,
             selected: false,
             onPressed: () {
-              Navigator.of(context).push(
+              // 즐겨찾기 ↔ 노선도는 화면을 쌓지 않고 바꿔 끼운다 (뒤로가기 한 번이면 이전 화면).
+              Navigator.of(context).pushReplacement(
                 MaterialPageRoute<void>(
                   builder: (context) => const FavoritesScreen(),
                 ),
