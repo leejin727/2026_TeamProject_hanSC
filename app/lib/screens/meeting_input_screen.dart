@@ -257,15 +257,24 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
           ),
         ),
         const SizedBox(width: 9),
-        const Text(
-          'SubFit',
-          style: TextStyle(
-            color: _textColor,
-            fontSize: 25,
-            fontWeight: FontWeight.w800,
+        // 글자를 크게 해 둔 휴대폰에서 자리가 모자라면 이름을 조금 줄인다 (오른쪽 버튼과 겹치지 않게).
+        const Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                'SubFit',
+                style: TextStyle(
+                  color: _textColor,
+                  fontSize: 25,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
           ),
         ),
-        const Spacer(),
+        const SizedBox(width: 8),
         const LanguageSelector(),
       ],
     );
