@@ -26,6 +26,15 @@ Color _lineColor(int line) {
   }
 }
 
+/// 노선 색 동그라미 위에 쓰는 글자색: 흰색과 남색 중 더 잘 보이는 쪽.
+/// 한 가지 색으로만 쓰면 안 보이는 노선이 생긴다 (남색은 1호선 파란색, 흰색은 9호선 베이지색 위에서).
+Color _textColorOn(Color background) {
+  final luminance = background.computeLuminance();
+  final withWhite = 1.05 / (luminance + 0.05);
+  final withNavy = (luminance + 0.05) / (_navy.computeLuminance() + 0.05);
+  return withWhite >= withNavy ? Colors.white : _navy;
+}
+
 // 번역 문장 안에 역 이름, 시간, 횟수를 넣습니다.
 String _t(String key, [Map<String, Object> values = const {}]) {
   var text = AppStrings.text(key);
@@ -969,8 +978,8 @@ class _RouteResultScreenState extends State<RouteResultScreen> {
                       : markerText != null
                       ? Text(
                           markerText,
-                          style: const TextStyle(
-                            color: _navy,
+                          style: TextStyle(
+                            color: _textColorOn(markerColor),
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
                           ),

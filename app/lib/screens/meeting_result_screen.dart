@@ -319,12 +319,25 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text(_t('공유하기')),
+          // 앱의 다른 창과 같은 색: 흰 바탕, 남색 글자와 버튼 (기본값은 보라색)
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          title: Text(
+            _t('공유하기'),
+            style: const TextStyle(
+              color: _textColor,
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
           scrollable: true,
           content: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SelectableText(summary),
+              SelectableText(
+                summary,
+                style: const TextStyle(color: _textColor, height: 1.5),
+              ),
               if (copyFailed)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
@@ -338,9 +351,14 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
+              style: TextButton.styleFrom(foregroundColor: _navy),
               child: Text(_t('닫기')),
             ),
             FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: _navy,
+                foregroundColor: Colors.white,
+              ),
               onPressed: copying
                   ? null
                   : () async {
