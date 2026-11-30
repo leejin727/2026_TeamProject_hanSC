@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
@@ -38,23 +37,27 @@ void main() {
     await RecentRoutes.initialize(storage: storage);
   });
 
-  test('처음에는 테스트 기록 10개를 표시한다', () {
-    expect(RecentRoutes.items.value, hasLength(10));
-    expect(RecentRoutes.items.value.first.departure, '합정역');
-    expect(RecentRoutes.items.value.last.departure, '합정역');
+  test('처음 설치하면 최근 검색이 비어 있다', () {
+    expect(RecentRoutes.items.value, isEmpty);
+    expect(storage.values, isEmpty);
   });
 
   test('새 검색을 저장하고 다시 불러와도 최신순과 10개 제한을 유지한다', () async {
-    expect(await RecentRoutes.add(' 서울역 ', ' 강남 '), isTrue);
+    for (var i = 1; i <= 11; i++) {
+      expect(await RecentRoutes.add(' 출발$i ', ' 강남 '), isTrue);
+    }
     RecentRoutes.items.value = const [];
     expect(await RecentRoutes.initialize(), isTrue);
     expect(RecentRoutes.items.value, hasLength(10));
-    expect(RecentRoutes.items.value.first.departure, '서울역');
+    expect(RecentRoutes.items.value.first.departure, '출발11');
     expect(RecentRoutes.items.value.first.arrival, '강남');
-    expect(RecentRoutes.items.value.last.departure, '종로3가역');
+    // 가장 오래된 '출발1'은 10개 제한으로 밀려났다
+    expect(RecentRoutes.items.value.last.departure, '출발2');
   });
 
   test('같은 검색은 중복 없이 맨 앞으로 옮긴다', () async {
+    await RecentRoutes.add('강남역', '성수역');
+    await RecentRoutes.add('서울역', '잠실역');
     await RecentRoutes.add('강남역', '성수역');
     await RecentRoutes.initialize();
     expect(RecentRoutes.items.value.first.departure, '강남역');
@@ -62,14 +65,16 @@ void main() {
       RecentRoutes.items.value.where((r) => r.departure == '강남역'),
       hasLength(1),
     );
-    expect(RecentRoutes.items.value, hasLength(10));
+    expect(RecentRoutes.items.value, hasLength(2));
   });
 
-  test('개별 삭제한 테스트 기록은 다시 실행해도 돌아오지 않는다', () async {
+  test('개별 삭제한 기록은 다시 실행해도 돌아오지 않는다', () async {
+    await RecentRoutes.add('합정역', '잠실역');
+    await RecentRoutes.add('서울역', '을지로3가역');
     expect(await RecentRoutes.remove('합정역', '잠실역'), isTrue);
     await RecentRoutes.initialize();
-    expect(RecentRoutes.items.value, hasLength(9));
-    expect(RecentRoutes.items.value.first.departure, '서울역');
+    expect(RecentRoutes.items.value, hasLength(1));
+    expect(RecentRoutes.items.value.single.departure, '서울역');
   });
 
   test('전체 삭제 후에도 빈 목록을 유지하며 즐겨찾기는 보존한다', () async {
@@ -77,6 +82,7 @@ void main() {
       '{"departure":"서울역","arrival":"잠실","departureId":"104","arrivalId":"202"}',
     ];
     await FavoriteRoutes.initialize(storage: storage);
+    await RecentRoutes.add('서울역', '강남');
     expect(await RecentRoutes.clear(), isTrue);
     await RecentRoutes.initialize();
     await FavoriteRoutes.initialize();
@@ -96,9 +102,10 @@ void main() {
   });
 
   test('저장 실패 시 기존 목록을 보존하고 재시도할 수 있다', () async {
+    await RecentRoutes.add('서울역', '강남');
     storage.failures['write'] = true;
     expect(await RecentRoutes.clear(), isFalse);
-    expect(RecentRoutes.items.value, hasLength(10));
+    expect(RecentRoutes.items.value, hasLength(1));
     storage.failures['write'] = false;
     expect(await RecentRoutes.clear(), isTrue);
     await RecentRoutes.initialize();
@@ -210,25 +217,6 @@ void main() {
       expect(RecentRoutes.items.value.single.departure, '이전 역 이름');
     } finally {
       await RecentRoutes.initialize(api: apiClient);
-    }
-  });
-
-  test('최근 검색 예시의 역은 모두 station_names.csv에 있다', () {
-    // flutter test는 app 폴더에서 돈다
-    final names = File('../data/extra/station_names.csv')
-        .readAsLinesSync()
-        .skip(1)
-        .map((line) => line.split(',')[1])
-        .toSet();
-    expect(names, hasLength(111));
-
-    for (final route in RecentRoutes.items.value) {
-      for (final station in [route.departure, route.arrival]) {
-        final name = names.contains(station)
-            ? station
-            : station.replaceFirst(RegExp(r'역$'), '');
-        expect(names, contains(name), reason: station);
-      }
     }
   });
 }

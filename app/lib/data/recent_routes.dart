@@ -22,24 +22,10 @@ class RecentRoute {
 class RecentRoutes {
   RecentRoutes._();
 
-  // 프로젝트 역 데이터에 등록된 이름만 사용한 테스트 기록입니다.
-  // 위쪽일수록 최근 검색한 것으로 가정합니다.
+  // 위쪽일수록 최근에 검색한 경로입니다. 처음 설치하면 비어 있습니다.
   // 홈에는 앞의 5개, 전체보기에는 최대 10개가 표시됩니다.
-  static const _testRoutes = [
-    RecentRoute(departure: '합정역', arrival: '잠실역'),
-    RecentRoute(departure: '서울역', arrival: '을지로3가역'),
-    RecentRoute(departure: '강남역', arrival: '성수역'),
-    RecentRoute(departure: '사당역', arrival: '서울역'),
-    RecentRoute(departure: '건대입구역', arrival: '왕십리역'),
-    RecentRoute(departure: '신도림역', arrival: '여의도역'),
-    RecentRoute(departure: '사당역', arrival: '고속터미널역'),
-    RecentRoute(departure: '노원역', arrival: '동대문역'),
-    RecentRoute(departure: '종로3가역', arrival: '을지로3가역'),
-    RecentRoute(departure: '합정역', arrival: '이대역'),
-  ];
-
   static final ValueNotifier<List<RecentRoute>> items =
-      ValueNotifier<List<RecentRoute>>(_testRoutes);
+      ValueNotifier<List<RecentRoute>>(const <RecentRoute>[]);
 
   static const _storageKey = 'recent_routes_v1';
   static SharedPreferencesAsync? _storage;
@@ -54,20 +40,17 @@ class RecentRoutes {
     if (api != null) _api = api;
     try {
       _storage = storage ?? _storage ?? SharedPreferencesAsync();
-      final saved = await _storage!.getStringList(_storageKey);
-      // 저장된 값이 없을 때만 테스트 기록을 사용합니다.
-      // 전체 삭제로 저장된 빈 목록은 그대로 유지합니다.
-      final routes = saved == null
-          ? _testRoutes
-          : saved.map((entry) {
-              final json = jsonDecode(entry) as Map<String, dynamic>;
-              return RecentRoute(
-                departure: json['departure'] as String,
-                arrival: json['arrival'] as String,
-                departureId: json['departureId'] as String?,
-                arrivalId: json['arrivalId'] as String?,
-              );
-            }).toList();
+      // 저장된 값이 없으면(처음 설치) 빈 목록으로 시작합니다.
+      final saved = await _storage!.getStringList(_storageKey) ?? const [];
+      final routes = saved.map((entry) {
+        final json = jsonDecode(entry) as Map<String, dynamic>;
+        return RecentRoute(
+          departure: json['departure'] as String,
+          arrival: json['arrival'] as String,
+          departureId: json['departureId'] as String?,
+          arrivalId: json['arrivalId'] as String?,
+        );
+      });
       items.value = List<RecentRoute>.unmodifiable(routes.take(10));
       _loaded = true;
       return true;
