@@ -292,15 +292,21 @@ class ApiClient {
 
   /// 역 목록은 바뀌지 않으므로 언어별로 한 번만 받아 둔다.
   final Map<String, Future<List<Station>>> _stations = {};
+  final Map<String, Map<String, String>> _stationNames = {};
+  List<Station>? _stationLookup;
 
   Future<List<Station>> stations(String lang) {
     return _stations[lang] ??= _get('/stations?lang=$lang')
-        .then(
-          (json) => [
+        .then((json) {
+          final stations = [
             for (final s in json['stations'] as List)
               Station.fromJson(s as Map<String, dynamic>),
-          ],
-        )
+          ];
+          _stationNames[lang] = {
+            for (final station in stations) station.id: station.name,
+          };
+          return stations;
+        })
         .catchError((Object error) {
           _stations.remove(lang); // 실패한 결과는 저장하지 않는다 (다시 시도할 수 있게)
           throw error;
@@ -310,9 +316,17 @@ class ApiClient {
   /// 사용자가 입력한 역 이름 → 역 ID. 못 찾으면 null.
   /// '신도림', '신도림역', 'Sindorim', 'sindorim', '101' 모두 찾는다.
   Future<String?> findStationId(String input) async {
+    await loadStationLookup();
+    return cachedStationId(input);
+  }
+
+  Future<void> loadStationLookup() async {
+    _stationLookup ??= [...await stations('ko'), ...await stations('en')];
+  }
+
+  String? cachedStationId(String input) {
     final query = input.trim();
-    final all = [...await stations('ko'), ...await stations('en')];
-    for (final station in all) {
+    for (final station in _stationLookup ?? const <Station>[]) {
       if (station.id == query || _sameName(station.name, query)) {
         return station.id;
       }
@@ -320,16 +334,48 @@ class ApiClient {
     return null;
   }
 
-  static bool _sameName(String name, String query) {
-    String normalize(String s) {
-      final compact = s.replaceAll(' ', '').toLowerCase();
-      // '서울역'처럼 이름에 '역'이 들어 있어도, 사용자가 '역'을 붙이든 빼든 찾는다
-      return compact.endsWith('역')
-          ? compact.substring(0, compact.length - 1)
-          : compact;
+  String? cachedStationName(String id, String lang) => _stationNames[lang]?[id];
+
+  /// 한국어·영어 이름과 역 번호를 검색하고, 같은 역은 한 번만 반환합니다.
+  Future<List<String>> matchingStationIds(String input) async {
+    final query = _normalizeStationName(input.trim());
+    if (query.isEmpty) return [];
+
+    await loadStationLookup();
+    final ranks = <String, int>{};
+    for (final station in _stationLookup!) {
+      final name = _normalizeStationName(station.name);
+      final int rank;
+      if (station.id == query || name == query) {
+        rank = 0;
+      } else if (station.id.startsWith(query) || name.startsWith(query)) {
+        rank = 1;
+      } else if (name.contains(query)) {
+        rank = 2;
+      } else {
+        continue;
+      }
+      final previous = ranks[station.id];
+      if (previous == null || rank < previous) ranks[station.id] = rank;
     }
 
-    return normalize(name) == normalize(query);
+    final ids = ranks.keys.toList()
+      ..sort((a, b) {
+        final order = ranks[a]!.compareTo(ranks[b]!);
+        return order == 0 ? a.compareTo(b) : order;
+      });
+    return ids;
+  }
+
+  static bool _sameName(String name, String query) =>
+      _normalizeStationName(name) == _normalizeStationName(query);
+
+  static String _normalizeStationName(String value) {
+    final compact = value.replaceAll(' ', '').toLowerCase();
+    // '서울역'처럼 이름에 '역'이 들어 있어도 접미사를 붙이거나 빼서 찾을 수 있습니다.
+    return compact.endsWith('역')
+        ? compact.substring(0, compact.length - 1)
+        : compact;
   }
 
   /// POST /routes. [criteria]는 'time'(최단시간) 또는 'transfers'(최소환승).

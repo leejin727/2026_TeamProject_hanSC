@@ -4,6 +4,7 @@ import 'favorites_screen.dart';
 import 'meeting_result_screen.dart';
 import 'subway_map_screen.dart';
 import '../widgets/language_selector.dart';
+import '../widgets/station_autocomplete.dart';
 import '../localization/app_strings.dart';
 
 const _navy = Color(0xFF152952);
@@ -113,6 +114,7 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
           AppStrings.text('{person}의 출발역을 입력해 주세요.')
               .replaceAll('{person}', person),
         );
+        return;
       }
     }
 
@@ -413,7 +415,7 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
             color: _border,
           ),
           Expanded(
-            child: TextField(
+            child: StationAutocomplete(
               controller: _controllers[index],
               textInputAction: index == _controllers.length - 1
                   ? TextInputAction.done

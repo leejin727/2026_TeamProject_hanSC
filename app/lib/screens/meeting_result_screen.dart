@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api/api_client.dart';
+import '../data/favorite_meetings.dart';
 import '../data/subway_map_data.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
@@ -37,6 +39,13 @@ String _personLabel(int index) {
   return index == 0 ? _t('나') : _t('친구 {number}', {'number': index});
 }
 
+String _participantTravelSummary(MeetingParticipant participant) {
+  return _t('{minutes}분 · 환승 {count}회', {
+    'minutes': minutesOf(participant.travelSec),
+    'count': participant.transferCount,
+  });
+}
+
 // 앱에서 역을 찾지 못한 경우 이름을 보관합니다.
 // 표시할 때 번역하므로 언어가 바뀌어도 올바르게 표시됩니다.
 class _UnknownMeetingStation implements Exception {
@@ -52,11 +61,26 @@ class MeetingResultScreen extends StatefulWidget {
     required this.departures,
     required this.criteria,
     required this.criteriaLabel,
-  });
+    this.api,
+  }) : savedMeeting = null;
+
+  MeetingResultScreen.saved({
+    super.key,
+    required FavoriteMeeting meeting,
+    this.api,
+  }) : savedMeeting = meeting,
+       criteria = meeting.criteria,
+       criteriaLabel = meetingCriteriaLabel(meeting.criteria),
+       departures = [
+         for (final participant in meeting.result.participants)
+           participant.start.name,
+       ];
 
   final List<String> departures;
   final String criteria;
   final String criteriaLabel;
+  final ApiClient? api;
+  final FavoriteMeeting? savedMeeting;
 
   @override
   State<MeetingResultScreen> createState() => _MeetingResultScreenState();
@@ -67,22 +91,17 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   late Future<(MeetingResult, List<int>)> _result;
 
   Future<String>? _explanation;
+  String? _loadedExplanation;
+
+  ApiClient get _api => widget.api ?? apiClient;
 
   String get _nameLang =>
       LanguageSettings.selected.value.code == 'ko' ? 'ko' : 'en';
 
   String get _explainLang => LanguageSettings.selected.value.code;
 
-  String get _criteriaText {
-    final key = switch (widget.criteria) {
-      'time' => '최단시간',
-      'fairness' => '공평성',
-      'transfers' => '최소환승',
-      _ => widget.criteriaLabel,
-    };
-
-    return _t(key);
-  }
+  String get _criteriaText =>
+      _t(meetingCriteriaLabel(widget.criteria, fallback: widget.criteriaLabel));
 
   @override
   void initState() {
@@ -100,15 +119,25 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   void _onLanguageChanged() {
     if (!mounted) return;
 
-    // 이름과 AI 설명도 변경된 언어로 다시 요청합니다.
-    setState(_load);
+    setState(() {
+      // 저장한 결과는 역 이름과 설명도 저장 당시 내용으로 보여 줍니다.
+      if (widget.savedMeeting == null) _load();
+    });
   }
 
   void _load() {
+    final saved = widget.savedMeeting;
+    if (saved != null) {
+      _result = Future.value((saved.result, saved.lines));
+      _loadedExplanation = saved.explanation;
+      return;
+    }
+
     final nameLang = _nameLang;
     _startIds = _findStartIds();
     _result = _findMeetingStation(_startIds, nameLang);
     _explanation = null;
+    _loadedExplanation = null;
   }
 
   Future<List<String>> _findStartIds() async {
@@ -116,7 +145,7 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
 
     for (var i = 0; i < widget.departures.length; i++) {
       final name = widget.departures[i];
-      final id = await apiClient.findStationId(name);
+      final id = await _api.findStationId(name);
 
       if (id == null) {
         throw _UnknownMeetingStation(i, name);
@@ -134,29 +163,36 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   ) async {
     final ids = await startIds;
 
-    final result = await apiClient.meeting(
+    final result = await _api.meeting(
       startIds: ids,
       criteria: widget.criteria,
       lang: nameLang,
     );
 
-    final station = await apiClient.stationById(result.station.id, nameLang);
+    final station = await _api.stationById(result.station.id, nameLang);
 
     return (result, station?.lines ?? const <int>[]);
   }
 
   Future<String> _explanationFuture() {
+    final previous = _explanation;
+    if (previous != null) return previous;
+
     final nameLang = _nameLang;
     final explainLang = _explainLang;
 
-    return _explanation ??= _startIds.then(
-      (ids) => apiClient.explainMeeting(
+    late final Future<String> request;
+    request = _startIds.then((ids) async {
+      final text = await _api.explainMeeting(
         startIds: ids,
         criteria: widget.criteria,
         lang: nameLang,
         explainLang: explainLang,
-      ),
-    );
+      );
+      if (identical(_explanation, request)) _loadedExplanation = text;
+      return text;
+    });
+    return _explanation = request;
   }
 
   void _retry() {
@@ -166,6 +202,7 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   void _retryExplanation() {
     setState(() {
       _explanation = null;
+      _loadedExplanation = null;
     });
   }
 
@@ -205,6 +242,97 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     Navigator.of(context).popUntil((route) => route.isFirst);
   }
 
+  Future<void> _setFavorite(
+    (MeetingResult, List<int>) data,
+    bool shouldSave,
+  ) async {
+    final meeting = FavoriteMeeting(
+      criteria: widget.criteria,
+      result: data.$1,
+      lines: data.$2,
+      explanation: _loadedExplanation,
+    );
+    final saved = await FavoriteMeetings.setSaved(meeting, shouldSave);
+    if (!mounted) return;
+    if (!saved) {
+      _showMessage(_t('즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.'));
+    } else {
+      _showMessage(_t(shouldSave ? '즐겨찾기에 추가했습니다.' : '즐겨찾기에서 해제했습니다.'));
+    }
+  }
+
+  Future<void> _shareMeeting(MeetingResult result) async {
+    final summary = [
+      'SubFit · ${_t('추천 만남역')} · ${result.station.name}',
+      _t('선택한 기준: {criteria} · 참여 인원: {count}명', {
+        'criteria': _criteriaText,
+        'count': result.participants.length,
+      }),
+      '',
+      for (final (index, participant) in result.participants.indexed)
+        '${_personLabel(index)} · ${participant.start.name} · '
+            '${_participantTravelSummary(participant)}',
+    ].join('\n');
+    var copying = false;
+    var copyFailed = false;
+
+    final copied = await showDialog<bool>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(_t('공유하기')),
+          scrollable: true,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(summary),
+              if (copyFailed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(_t('복사하지 못했어요. 문구를 직접 선택해 복사해 주세요.')),
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(_t('닫기')),
+            ),
+            FilledButton(
+              onPressed: copying
+                  ? null
+                  : () async {
+                      setDialogState(() {
+                        copying = true;
+                        copyFailed = false;
+                      });
+                      try {
+                        await Clipboard.setData(ClipboardData(text: summary));
+                      } catch (_) {
+                        if (!dialogContext.mounted) return;
+                        setDialogState(() {
+                          copying = false;
+                          copyFailed = true;
+                        });
+                        return;
+                      }
+                      if (!dialogContext.mounted) return;
+                      Navigator.of(dialogContext).pop(true);
+                    },
+              child: Text(_t('복사')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && copied == true) {
+      _showMessage(_t('모임역 결과를 복사했어요.'));
+    }
+  }
+
   void _openRoute(MeetingResult result) {
     if (result.participants.isEmpty) return;
 
@@ -218,6 +346,9 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
         builder: (context) => RouteResultScreen(
           departure: widget.departures.first,
           arrival: result.station.name,
+          // 공평성도 참여자별 이동 경로는 최단시간으로 계산합니다.
+          criteria: widget.criteria == 'transfers' ? 'transfers' : 'time',
+          api: _api,
         ),
       ),
     );
@@ -233,7 +364,14 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
             constraints: const BoxConstraints(maxWidth: 480),
             child: Column(
               children: [
-                _buildHeader(),
+                FutureBuilder<(MeetingResult, List<int>)>(
+                  future: _result,
+                  builder: (context, snapshot) => _buildHeader(
+                    snapshot.connectionState == ConnectionState.done
+                        ? snapshot.data
+                        : null,
+                  ),
+                ),
                 Expanded(
                   child: FutureBuilder<(MeetingResult, List<int>)>(
                     future: _result,
@@ -343,7 +481,15 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader((MeetingResult, List<int>)? data) {
+    final meeting = data == null || data.$1.participants.isEmpty
+        ? null
+        : FavoriteMeeting(
+            criteria: widget.criteria,
+            result: data.$1,
+            lines: data.$2,
+          );
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
       child: Row(
@@ -364,7 +510,24 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 48),
+          if (meeting == null || data == null)
+            const SizedBox(width: 48)
+          else
+            ValueListenableBuilder<List<FavoriteMeeting>>(
+              valueListenable: FavoriteMeetings.items,
+              builder: (context, meetings, child) {
+                final isFavorite = FavoriteMeetings.contains(meeting.key);
+                return IconButton(
+                  onPressed: () => _setFavorite(data, !isFavorite),
+                  tooltip: _t(isFavorite ? '즐겨찾기 해제' : '즐겨찾기 선택'),
+                  icon: Icon(
+                    isFavorite ? Icons.star_rounded : Icons.star_border_rounded,
+                    color: _navy,
+                    size: 27,
+                  ),
+                );
+              },
+            ),
         ],
       ),
     );
@@ -507,10 +670,7 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              _t('{minutes}분 · 환승 {count}회', {
-                'minutes': minutesOf(participant.travelSec),
-                'count': participant.transferCount,
-              }),
+              _participantTravelSummary(participant),
               textAlign: TextAlign.right,
               style: const TextStyle(color: _muted, fontSize: 12, height: 1.5),
             ),
@@ -548,68 +708,79 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          FutureBuilder<String>(
-            future: _explanationFuture(),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return Row(
-                  children: [
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _t('추천 이유를 만드는 중입니다…'),
-                        style: const TextStyle(color: _muted, fontSize: 12),
+          if (widget.savedMeeting case final saved?)
+            Text(
+              saved.explanation ?? _t('저장된 AI 추천 이유가 없어요.'),
+              style: const TextStyle(
+                color: _textColor,
+                fontSize: 12,
+                height: 1.7,
+              ),
+            )
+          else
+            FutureBuilder<String>(
+              future: _explanationFuture(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return Row(
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _t('추천 이유를 만드는 중입니다…'),
+                          style: const TextStyle(color: _muted, fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                if (snapshot.hasError) {
+                  final error = snapshot.error;
+                  final message =
+                      error is ApiException && error.code == 'NETWORK'
+                      ? '서버에 연결할 수 없습니다.'
+                      : '지금은 AI 설명을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.';
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _t(message),
+                        style: const TextStyle(
+                          color: _muted,
+                          fontSize: 12,
+                          height: 1.5,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: _retryExplanation,
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: Text(_t('다시 시도')),
+                        style: TextButton.styleFrom(
+                          foregroundColor: _navy,
+                          padding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                return Text(
+                  snapshot.data ?? '',
+                  style: const TextStyle(
+                    color: _textColor,
+                    fontSize: 12,
+                    height: 1.7,
+                  ),
                 );
-              }
-
-              if (snapshot.hasError) {
-                final error = snapshot.error;
-                final message = error is ApiException && error.code == 'NETWORK'
-                    ? '서버에 연결할 수 없습니다.'
-                    : '지금은 AI 설명을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.';
-
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _t(message),
-                      style: const TextStyle(
-                        color: _muted,
-                        fontSize: 12,
-                        height: 1.5,
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: _retryExplanation,
-                      icon: const Icon(Icons.refresh, size: 16),
-                      label: Text(_t('다시 시도')),
-                      style: TextButton.styleFrom(
-                        foregroundColor: _navy,
-                        padding: EdgeInsets.zero,
-                      ),
-                    ),
-                  ],
-                );
-              }
-
-              return Text(
-                snapshot.data ?? '',
-                style: const TextStyle(
-                  color: _textColor,
-                  fontSize: 12,
-                  height: 1.7,
-                ),
-              );
-            },
-          ),
+              },
+            ),
         ],
       ),
     );
@@ -641,9 +812,7 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
       children: [
         Expanded(
           child: OutlinedButton.icon(
-            onPressed: () {
-              _showMessage(_t('공유하기 기능은 추후 연결할 예정입니다.'));
-            },
+            onPressed: result == null ? null : () => _shareMeeting(result),
             style: OutlinedButton.styleFrom(
               foregroundColor: _textColor,
               side: const BorderSide(color: _border),

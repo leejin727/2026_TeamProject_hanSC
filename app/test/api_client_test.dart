@@ -96,6 +96,31 @@ const routeExample = {
 };
 
 void main() {
+  test('역 자동완성은 정확한 이름, 시작 부분, 중간 부분 순으로 같은 역을 한 번만 찾는다', () async {
+    final requests = <String>[];
+    final api = ApiClient(
+      baseUrl: 'http://test',
+      client: MockClient((request) async {
+        final lang = request.url.queryParameters['lang']!;
+        requests.add(lang);
+        return jsonResponse({
+          'stations': [
+            {'id': '101', 'name': lang == 'ko' ? '서울대입구' : 'Seoul National University', 'lines': [1]},
+            {'id': '102', 'name': lang == 'ko' ? '동서울' : 'East Seoul', 'lines': [1]},
+            {'id': '103', 'name': lang == 'ko' ? '서울역' : 'Seoul Station', 'lines': [1]},
+          ],
+        });
+      }),
+    );
+    expect(await api.matchingStationIds(' '), isEmpty);
+    expect(requests, isEmpty);
+    expect(await api.matchingStationIds(' 서울역 '), ['103', '101', '102']);
+    expect(await api.matchingStationIds(' SEOUL '), ['101', '103', '102']);
+    expect(await api.matchingStationIds('10'), ['101', '102', '103']);
+    expect(await api.matchingStationIds('없는 역'), isEmpty);
+    expect(requests, ['ko', 'en']);
+  });
+
   test('입력한 역 이름으로 역 ID를 찾는다 (역 목록은 언어별로 한 번만 받는다)', () async {
     final requests = <String>[];
     final api = ApiClient(
