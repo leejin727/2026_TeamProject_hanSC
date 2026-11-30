@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
 import '../data/favorite_routes.dart';
+import '../data/recent_routes.dart';
 import '../data/subway_map_data.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
@@ -54,12 +57,14 @@ class RouteResultScreen extends StatefulWidget {
     required this.departure,
     required this.arrival,
     this.criteria = 'time',
+    this.recordRecentSearch = false,
     this.client,
   });
 
   final String departure;
   final String arrival;
   final String criteria;
+  final bool recordRecentSearch;
 
   /// 서버 연결. 테스트에서 가짜 서버를 넣을 때만 준다 (없으면 앱 전체가 쓰는 apiClient).
   final ApiClient? client;
@@ -74,6 +79,8 @@ class _RouteResultScreenState extends State<RouteResultScreen> {
   ApiClient get _client => widget.client ?? apiClient;
 
   int _selectedCriteria = 0;
+  bool _recentSearchRecorded = false;
+  bool _savingRecentSearch = false;
 
   late Future<(String, String)> _stationIds;
 
@@ -127,18 +134,47 @@ class _RouteResultScreenState extends State<RouteResultScreen> {
       throw _UnknownRouteStation(widget.arrival);
     }
 
+    FavoriteRoutes.reconcile();
     return (start, end);
   }
 
   Future<RouteResult> _routeFor(String criteria) {
     final nameLang = _nameLang;
 
-    return _routes[criteria] ??= _stationIds.then(
-      (ids) => _client.route(
+    return _routes[criteria] ??= _stationIds.then((ids) async {
+      final route = await _client.route(
         startId: ids.$1,
         endId: ids.$2,
         criteria: criteria,
         lang: nameLang,
+      );
+      if (mounted && widget.recordRecentSearch) {
+        unawaited(_recordRecentSearch(route));
+      }
+      return route;
+    });
+  }
+
+  Future<void> _recordRecentSearch(RouteResult route) async {
+    // 기준이나 언어를 바꿔도 성공한 기록은 화면당 한 번만 저장합니다.
+    if (_recentSearchRecorded || _savingRecentSearch || !mounted) return;
+    _savingRecentSearch = true;
+    try {
+      _recentSearchRecorded = await RecentRoutes.add(
+        widget.departure,
+        widget.arrival,
+        departureId: route.start.id,
+        arrivalId: route.end.id,
+      );
+    } finally {
+      _savingRecentSearch = false;
+    }
+    if (!mounted || _recentSearchRecorded) return;
+    _showMessage(
+      _t('최근 검색을 저장하지 못했습니다. 다시 시도해 주세요.'),
+      action: SnackBarAction(
+        label: _t('다시 시도'),
+        onPressed: () => unawaited(_recordRecentSearch(route)),
       ),
     );
   }
@@ -203,10 +239,10 @@ class _RouteResultScreenState extends State<RouteResultScreen> {
     return _t('지금은 AI 설명을 만들 수 없습니다. 잠시 후 다시 시도해 주세요.');
   }
 
-  void _showMessage(String message) {
+  void _showMessage(String message, {SnackBarAction? action}) {
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(SnackBar(content: Text(message)));
+    messenger.showSnackBar(SnackBar(content: Text(message), action: action));
   }
 
   void _goHome() {
@@ -475,14 +511,22 @@ class _RouteResultScreenState extends State<RouteResultScreen> {
               );
 
               return IconButton(
-                onPressed: () {
-                  FavoriteRoutes.toggle(widget.departure, widget.arrival);
+                onPressed: () async {
+                  final saved = await FavoriteRoutes.toggle(
+                    widget.departure,
+                    widget.arrival,
+                  );
+                  if (!mounted) return;
+                  if (!saved) {
+                    _showMessage(_t('즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.'));
+                    return;
+                  }
 
                   _showMessage(
                     _t(
-                      isFavorite
-                          ? '즐겨찾기에서 해제했습니다.'
-                          : '즐겨찾기에 추가했습니다. 앱 재시작 시 초기화됩니다.',
+                      FavoriteRoutes.contains(widget.departure, widget.arrival)
+                          ? '즐겨찾기에 추가했습니다.'
+                          : '즐겨찾기에서 해제했습니다.',
                     ),
                   );
                 },

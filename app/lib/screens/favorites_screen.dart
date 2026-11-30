@@ -1,10 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../data/favorite_meetings.dart';
 import '../data/favorite_routes.dart';
-import '../data/recent_routes.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
+import 'meeting_result_screen.dart';
 import 'route_result_screen.dart';
 import 'subway_map_screen.dart';
 
@@ -70,6 +72,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         apiClient.stations('ko'),
         apiClient.stations('en'),
       ]);
+      FavoriteRoutes.reconcile();
 
       if (!mounted || version != _loadVersion) return;
 
@@ -111,11 +114,13 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
 
   // 저장된 한국어/영어 이름 또는 ID를 화면 언어의 이름으로 변환합니다.
   // FavoriteRoutes에 저장된 원본 값은 수정하지 않습니다.
-  String _displayStationName(String savedValue) {
+  String _displayStationName(String savedValue, String? savedId) {
     final input = savedValue.trim();
 
     final String? id;
-    if (_namesKo.containsKey(input) || _namesEn.containsKey(input)) {
+    if (savedId != null) {
+      id = savedId;
+    } else if (_namesKo.containsKey(input) || _namesEn.containsKey(input)) {
       id = input;
     } else {
       id = _idByName[_normalizeStationName(input)];
@@ -149,22 +154,34 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                   children: [
                     _buildHeader(),
                     Expanded(
-                      child: ValueListenableBuilder<List<FavoriteRoute>>(
-                        valueListenable: FavoriteRoutes.items,
-                        builder: (context, routes, child) {
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          FavoriteRoutes.items,
+                          FavoriteMeetings.items,
+                        ]),
+                        builder: (context, child) {
+                          final routes = FavoriteRoutes.items.value;
+                          final meetings = FavoriteMeetings.items.value;
                           return ListView(
                             padding: const EdgeInsets.fromLTRB(24, 30, 24, 28),
                             children: [
-                              _buildListHeading(routes.length),
+                              _buildListHeading(
+                                routes.length + meetings.length,
+                              ),
                               const SizedBox(height: 18),
-                              if (routes.isEmpty)
+                              if (routes.isEmpty && meetings.isEmpty)
                                 _buildEmptyState()
                               else ...[
-                                _buildNameStatus(),
+                                if (routes.isNotEmpty) _buildNameStatus(),
                                 for (final route in routes)
                                   Padding(
                                     padding: const EdgeInsets.only(bottom: 14),
                                     child: _buildRouteCard(route),
+                                  ),
+                                for (final meeting in meetings)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 14),
+                                    child: _buildMeetingCard(meeting),
                                   ),
                               ],
                               const SizedBox(height: 6),
@@ -332,8 +349,9 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         Expanded(
           child: Text(
             _t(
-              '현재 즐겨찾기는 앱 실행 중에만 유지돼요.\n'
-              '새로고침하거나 재시작하면 초기화됩니다.',
+              kIsWeb
+                  ? '즐겨찾기는 같은 브라우저와 주소에서 유지돼요.\n사이트 데이터를 삭제하면 초기화됩니다.'
+                  : '즐겨찾기는 앱을 다시 실행해도 유지돼요.\n앱을 삭제한 뒤 재설치하면 초기화됩니다.',
             ),
             style: const TextStyle(color: _muted, fontSize: 11, height: 1.6),
           ),
@@ -342,9 +360,104 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     );
   }
 
+  Widget _buildMeetingCard(FavoriteMeeting meeting) {
+    final result = meeting.result;
+    final start = result.participants.first.start;
+    final station = result.station;
+    final departure = _displayStationName(start.name, start.id);
+    final arrival = _displayStationName(station.name, station.id);
+
+    return Material(
+      color: _lightBackground,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (context) =>
+                      MeetingResultScreen.saved(meeting: meeting),
+                ),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 19, 8, 19),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$departure → $arrival',
+                      style: const TextStyle(
+                        color: _textColor,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _navy,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            _t('모임역'),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _t('{criteria} · {count}명', {
+                            'criteria': _t(
+                              meetingCriteriaLabel(meeting.criteria),
+                            ),
+                            'count': result.participants.length,
+                          }),
+                          style: const TextStyle(color: _muted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: () async {
+              final saved = await FavoriteMeetings.setSaved(meeting, false);
+              if (!mounted || saved) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(_t('즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.'))),
+              );
+            },
+            tooltip: _t('즐겨찾기 해제'),
+            icon: const Icon(Icons.star_rounded, color: _navy, size: 28),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRouteCard(FavoriteRoute route) {
-    final departureName = _displayStationName(route.departure);
-    final arrivalName = _displayStationName(route.arrival);
+    final departureName = _displayStationName(
+      route.departure,
+      route.departureId,
+    );
+    final arrivalName = _displayStationName(route.arrival, route.arrivalId);
 
     return Material(
       color: _lightBackground,
@@ -355,14 +468,12 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
           Expanded(
             child: InkWell(
               onTap: () {
-                // 검색과 저장에는 기존 값을 사용합니다.
-                RecentRoutes.add(route.departure, route.arrival);
-
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (context) => RouteResultScreen(
                       departure: route.departure,
                       arrival: route.arrival,
+                      recordRecentSearch: true,
                     ),
                   ),
                 );
@@ -396,9 +507,12 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
             ),
           ),
           IconButton(
-            onPressed: () {
-              // 화면에 번역된 이름 대신 저장된 원본으로 해제합니다.
-              FavoriteRoutes.toggle(route.departure, route.arrival);
+            onPressed: () async {
+              final saved = await FavoriteRoutes.remove(route);
+              if (!mounted || saved) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(_t('즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.'))),
+              );
             },
             tooltip: _t('즐겨찾기 해제'),
             icon: const Icon(Icons.star_rounded, color: _navy, size: 28),

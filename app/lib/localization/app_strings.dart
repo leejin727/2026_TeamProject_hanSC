@@ -9,6 +9,20 @@ class AppStrings {
   // 한국어는 각 항목의 키를 그대로 표시합니다.
   // {number}, {station} 같은 자리에는 화면 코드가 실제 값을 넣습니다.
   static const Map<String, List<String>> _translations = {
+    '언어 설정을 저장하지 못했습니다. 다시 시도해 주세요.': [
+      'Unable to save the language setting. Please try again.',
+      '言語設定を保存できませんでした。もう一度お試しください。',
+      '无法保存语言设置，请重试。',
+      '無法儲存語言設定，請重試。',
+      'Không thể lưu cài đặt ngôn ngữ. Vui lòng thử lại.',
+    ],
+    '최근 검색을 저장하지 못했습니다. 다시 시도해 주세요.': [
+      'Unable to save recent searches. Please try again.',
+      '最近の検索を保存できませんでした。もう一度お試しください。',
+      '无法保存最近搜索，请重试。',
+      '無法儲存最近搜尋，請重試。',
+      'Không thể lưu tìm kiếm gần đây. Vui lòng thử lại.',
+    ],
     // ─────────────────────────────────────
     // 공통 / 하단 메뉴 / 언어 선택
     // ─────────────────────────────────────
@@ -237,12 +251,19 @@ class AppStrings {
       '已取消收藏。',
       'Đã xóa khỏi mục yêu thích.',
     ],
-    '즐겨찾기에 추가했습니다. 앱 재시작 시 초기화됩니다.': [
-      'Added to favorites. Favorites reset when the app restarts.',
-      'お気に入りに追加しました。アプリを再起動するとリセットされます。',
-      '已添加到收藏。重启应用后收藏将重置。',
-      '已加入收藏。重新啟動應用程式後收藏將重設。',
-      'Đã thêm vào mục yêu thích. Danh sách sẽ được đặt lại khi khởi động lại ứng dụng.',
+    '즐겨찾기에 추가했습니다.': [
+      'Added to favorites.',
+      'お気に入りに追加しました。',
+      '已添加到收藏。',
+      '已加入收藏。',
+      'Đã thêm vào mục yêu thích.',
+    ],
+    '즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.': [
+      'Unable to save favorites. Please try again.',
+      'お気に入りを保存できませんでした。もう一度お試しください。',
+      '无法保存收藏，请重试。',
+      '無法儲存收藏，請重試。',
+      'Không thể lưu mục yêu thích. Vui lòng thử lại.',
     ],
     '저장한 경로': ['Saved routes', '保存したルート', '已保存路线', '已儲存路線', 'Lộ trình đã lưu'],
     '저장한 경로 {count}개': [
@@ -267,12 +288,19 @@ class AppStrings {
       '點選最近搜尋或路線結果中的星號，儲存常用路線。',
       'Nhấn vào ngôi sao trong tìm kiếm gần đây hoặc kết quả tìm đường để lưu lộ trình.',
     ],
-    '현재 즐겨찾기는 앱 실행 중에만 유지돼요.\n새로고침하거나 재시작하면 초기화됩니다.': [
-      'Favorites are currently kept only while the app is running.\nThey reset when you refresh or restart the app.',
-      '現在、お気に入りはアプリの実行中のみ保持されます。\n再読み込みや再起動でリセットされます。',
-      '收藏目前仅在应用运行期间保留。\n刷新或重启应用后将重置。',
-      '收藏目前僅在應用程式執行期間保留。\n重新整理或重新啟動後將重設。',
-      'Hiện tại, mục yêu thích chỉ được giữ khi ứng dụng đang chạy.\nDanh sách sẽ được đặt lại khi tải lại hoặc khởi động lại ứng dụng.',
+    '즐겨찾기는 앱을 다시 실행해도 유지돼요.\n앱을 삭제한 뒤 재설치하면 초기화됩니다.': [
+      'Favorites are kept when you restart the app.\nThey reset when you delete and reinstall the app.',
+      'お気に入りはアプリを再起動しても保持されます。\nアプリを削除して再インストールするとリセットされます。',
+      '重启应用后收藏仍会保留。\n删除并重新安装应用后将重置。',
+      '重新啟動應用程式後收藏仍會保留。\n刪除並重新安裝應用程式後將重設。',
+      'Mục yêu thích được giữ khi khởi động lại ứng dụng.\nDanh sách sẽ được đặt lại khi xóa và cài lại ứng dụng.',
+    ],
+    '즐겨찾기는 같은 브라우저와 주소에서 유지돼요.\n사이트 데이터를 삭제하면 초기화됩니다.': [
+      'Favorites are kept in the same browser at the same address.\nThey reset when you clear site data.',
+      'お気に入りは同じブラウザ・アドレスで保持されます。\nサイトデータを削除するとリセットされます。',
+      '收藏在同一浏览器和地址下保留。\n清除网站数据后将重置。',
+      '收藏在同一瀏覽器和網址下保留。\n清除網站資料後將重設。',
+      'Mục yêu thích được giữ trong cùng trình duyệt và địa chỉ.\nDanh sách sẽ được đặt lại khi xóa dữ liệu trang web.',
     ],
     '경로 결과 보기': [
       'View route results',
@@ -357,6 +385,21 @@ class AppStrings {
     // 모임역 결과
     // ─────────────────────────────────────
     '추천 결과': ['Recommendation', 'おすすめの結果', '推荐结果', '推薦結果', 'Kết quả đề xuất'],
+    '모임역': ['Meeting', '待ち合わせ駅', '集合站', '集合站', 'Ga hẹn'],
+    '{criteria} · {count}명': [
+      '{criteria} · {count} people',
+      '{criteria} · {count}人',
+      '{criteria} · {count}人',
+      '{criteria} · {count}人',
+      '{criteria} · {count} người',
+    ],
+    '저장된 AI 추천 이유가 없어요.': [
+      'No AI explanation was saved.',
+      '保存されたAIのおすすめ理由はありません。',
+      '没有保存 AI 推荐理由。',
+      '沒有儲存 AI 推薦理由。',
+      'Chưa lưu giải thích từ AI.',
+    ],
     '추천 만남역': [
       'Suggested meeting station',
       'おすすめの待ち合わせ駅',
@@ -431,12 +474,20 @@ class AppStrings {
     ],
     '공유하기': ['Share', '共有', '分享', '分享', 'Chia sẻ'],
     '길찾기': ['Directions', 'ルート検索', '路线查询', '路線查詢', 'Tìm đường'],
-    '공유하기 기능은 추후 연결할 예정입니다.': [
-      'Sharing will be available in a future update.',
-      '共有機能は今後のアップデートで追加予定です。',
-      '分享功能将在后续更新中提供。',
-      '分享功能將於後續更新提供。',
-      'Tính năng chia sẻ sẽ có trong bản cập nhật sau.',
+    '복사': ['Copy', 'コピー', '复制', '複製', 'Sao chép'],
+    '모임역 결과를 복사했어요.': [
+      'Meeting station result copied.',
+      '待ち合わせ駅の結果をコピーしました。',
+      '已复制集合站结果。',
+      '已複製集合站結果。',
+      'Đã sao chép kết quả ga hẹn gặp.',
+    ],
+    '복사하지 못했어요. 문구를 직접 선택해 복사해 주세요.': [
+      'Unable to copy. Select and copy the text manually.',
+      'コピーできませんでした。文面を選択してコピーしてください。',
+      '无法复制，请手动选中文本并复制。',
+      '無法複製，請手動選取文字並複製。',
+      'Không thể sao chép. Hãy chọn và sao chép văn bản thủ công.',
     ],
     '나의 출발역이 추천 만남역입니다.': [
       'Your starting station is the suggested meeting station.',
