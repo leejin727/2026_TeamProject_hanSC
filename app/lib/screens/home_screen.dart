@@ -8,6 +8,7 @@ import 'meeting_input_screen.dart';
 import 'route_result_screen.dart';
 import 'subway_map_screen.dart';
 import '../widgets/language_selector.dart';
+import '../widgets/station_autocomplete.dart';
 import '../localization/app_strings.dart';
 
 const _navy = Color(0xFF152952);
@@ -32,6 +33,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // 언어가 바뀌면 홈 화면을 다시 그립니다.
     LanguageSettings.selected.addListener(_onLanguageChanged);
+    FavoriteRoutes.reconcile();
+    RecentRoutes.refreshStationNames();
   }
 
   void _onLanguageChanged() {
@@ -40,6 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     setState(() {});
+    RecentRoutes.refreshStationNames();
   }
 
   @override
@@ -80,14 +84,13 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    // 최신 검색을 맨 앞에 추가합니다.
-    // 중복 제거와 최대 10개 제한은 데이터 파일에서 처리합니다.
-    RecentRoutes.add(departure, arrival);
-
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) =>
-            RouteResultScreen(departure: departure, arrival: arrival),
+        builder: (context) => RouteResultScreen(
+          departure: departure,
+          arrival: arrival,
+          recordRecentSearch: true,
+        ),
       ),
     );
   }
@@ -387,7 +390,7 @@ class _HomeScreenState extends State<HomeScreen> {
             color: _border,
           ),
           Expanded(
-            child: TextField(
+            child: StationAutocomplete(
               controller: controller,
               textInputAction: inputAction,
               onSubmitted: onSubmitted,
@@ -491,6 +494,17 @@ class _HomeScreenState extends State<HomeScreen> {
     required RecentRoute route,
     required VoidCallback onTap,
   }) {
+    final lang = LanguageSettings.selected.value.code == 'ko' ? 'ko' : 'en';
+    final departure = RecentRoutes.displayStationName(
+      route.departure,
+      route.departureId,
+      lang,
+    );
+    final arrival = RecentRoutes.displayStationName(
+      route.arrival,
+      route.arrivalId,
+      lang,
+    );
     return Material(
       color: _lightBackground,
       borderRadius: BorderRadius.circular(13),
@@ -503,7 +517,7 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 19, 8, 19),
                 child: Text(
-                  '${route.departure} → ${route.arrival}',
+                  '$departure → $arrival',
                   style: const TextStyle(
                     color: _textColor,
                     fontSize: 14,
@@ -522,8 +536,15 @@ class _HomeScreenState extends State<HomeScreen> {
               );
 
               return IconButton(
-                onPressed: () {
-                  FavoriteRoutes.toggle(route.departure, route.arrival);
+                onPressed: () async {
+                  final saved = await FavoriteRoutes.toggle(
+                    route.departure,
+                    route.arrival,
+                  );
+                  if (!mounted || saved) return;
+                  _showMessage(
+                    AppStrings.text('즐겨찾기를 저장하지 못했습니다. 다시 시도해 주세요.'),
+                  );
                 },
                 tooltip: AppStrings.text(isFavorite ? '즐겨찾기 해제' : '즐겨찾기 선택'),
                 icon: Icon(
@@ -535,12 +556,21 @@ class _HomeScreenState extends State<HomeScreen> {
             },
           ),
           IconButton(
-            onPressed: () {
-              RecentRoutes.remove(route.departure, route.arrival);
+            onPressed: () async {
+              final saved = await RecentRoutes.remove(
+                route.departure,
+                route.arrival,
+                departureId: route.departureId,
+                arrivalId: route.arrivalId,
+              );
+              if (!mounted || saved) return;
+              _showMessage(
+                AppStrings.text('최근 검색을 저장하지 못했습니다. 다시 시도해 주세요.'),
+              );
             },
             tooltip:
                 '${AppStrings.text('검색 기록 삭제')}: '
-                '${route.departure} → ${route.arrival}',
+                '$departure → $arrival',
             icon: const Icon(Icons.close, color: _muted, size: 19),
           ),
           const SizedBox(width: 4),
@@ -672,7 +702,15 @@ class _HomeScreenState extends State<HomeScreen> {
                           return OutlinedButton.icon(
                             onPressed: routes.isEmpty
                                 ? null
-                                : RecentRoutes.clear,
+                                : () async {
+                                    final saved = await RecentRoutes.clear();
+                                    if (!mounted || saved) return;
+                                    _showMessage(
+                                      AppStrings.text(
+                                        '최근 검색을 저장하지 못했습니다. 다시 시도해 주세요.',
+                                      ),
+                                    );
+                                  },
                             style: OutlinedButton.styleFrom(
                               foregroundColor: _navy,
                               side: const BorderSide(color: _border),

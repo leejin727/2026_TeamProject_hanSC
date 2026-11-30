@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
 import '../data/subway_map_data.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
+import '../widgets/station_autocomplete.dart';
 import 'favorites_screen.dart';
 
 const _navy = Color(0xFF152952);
@@ -37,7 +39,9 @@ String _normalizeName(String value) {
 }
 
 class SubwayMapScreen extends StatefulWidget {
-  const SubwayMapScreen({super.key});
+  const SubwayMapScreen({super.key, this.api});
+
+  final ApiClient? api;
 
   @override
   State<SubwayMapScreen> createState() => _SubwayMapScreenState();
@@ -46,6 +50,7 @@ class SubwayMapScreen extends StatefulWidget {
 class _SubwayMapScreenState extends State<SubwayMapScreen> {
   final _searchController = TextEditingController();
   final _transformationController = TransformationController();
+  final _showMoreLabels = ValueNotifier<bool>(false);
 
   Map<String, String> _namesKo = const {};
   Map<String, String> _namesEn = const {};
@@ -58,6 +63,8 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
   String? _selectedStationId;
   Size _viewportSize = Size.zero;
 
+  ApiClient get _api => widget.api ?? apiClient;
+
   bool get _useKorean => LanguageSettings.selected.value == AppLanguage.korean;
 
   Map<String, String> get _displayNames => _useKorean ? _namesKo : _namesEn;
@@ -66,6 +73,7 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
   void initState() {
     super.initState();
     LanguageSettings.selected.addListener(_onLanguageChanged);
+    _transformationController.addListener(_updateLabelPlacement);
     _loadStationNames();
   }
 
@@ -74,6 +82,7 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
     LanguageSettings.selected.removeListener(_onLanguageChanged);
     _searchController.dispose();
     _transformationController.dispose();
+    _showMoreLabels.dispose();
     super.dispose();
   }
 
@@ -94,8 +103,8 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
       // 기존 API가 언어별 역 목록을 보관하므로
       // 성공적으로 받은 목록은 같은 앱 실행 중 재사용합니다.
       final results = await Future.wait([
-        apiClient.stations('ko'),
-        apiClient.stations('en'),
+        _api.stations('ko'),
+        _api.stations('en'),
       ]);
 
       if (!mounted || version != _loadVersion) return;
@@ -142,6 +151,11 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
     _transformationController.value = Matrix4.identity();
   }
 
+  void _updateLabelPlacement() {
+    final scale = _transformationController.value.getMaxScaleOnAxis();
+    _showMoreLabels.value = scale >= 1.25;
+  }
+
   void _zoom(double factor) {
     if (_viewportSize.isEmpty) return;
 
@@ -168,10 +182,10 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
     _transformationController.value = matrix;
   }
 
-  void _searchStation() {
+  void _searchStation({String? stationId}) {
     FocusScope.of(context).unfocus();
 
-    final input = _searchController.text.trim();
+    final input = stationId ?? _searchController.text.trim();
     if (input.isEmpty) {
       _showMessage(_t('역 이름이나 번호를 입력해 주세요.'));
       return;
@@ -218,8 +232,28 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
       _selectedStationId = station.id;
     });
 
-    _resetView();
-    _showStationDetails(station);
+    // 키보드가 닫히며 지도 크기가 달라질 수 있어 다음 배치 뒤에 맞춥니다.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _selectedStationId != station.id) return;
+      _focusOnStation(station);
+    });
+  }
+
+  void _focusOnStation(SubwayMapStation station) {
+    if (_viewportSize.isEmpty) return;
+
+    const zoom = 1.75;
+    final mapScale = _mapScale(_viewportSize);
+    final stationPoint =
+        _mapOffset(_viewportSize, mapScale) + station.position * mapScale;
+    final viewportCenter = _viewportSize.center(Offset.zero);
+    final translation = viewportCenter - stationPoint * zoom;
+
+    _transformationController.value = Matrix4.identity()
+      ..setEntry(0, 0, zoom)
+      ..setEntry(1, 1, zoom)
+      ..setEntry(0, 3, translation.dx)
+      ..setEntry(1, 3, translation.dy);
   }
 
   void _selectLine(int? line) {
@@ -467,10 +501,12 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
   }
 
   Widget _buildSearchField() {
-    return TextField(
+    return StationAutocomplete(
       controller: _searchController,
+      api: _api,
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _searchStation(),
+      onStationSelected: (id) => _searchStation(stationId: id),
       textInputAction: TextInputAction.search,
       cursorColor: _navy,
       style: const TextStyle(color: _textColor, fontSize: 14),
@@ -578,6 +614,7 @@ class _SubwayMapScreenState extends State<SubwayMapScreen> {
                         selectedLine: _selectedLine,
                         selectedStationId: _selectedStationId,
                         stationNames: _displayNames,
+                        showMoreLabels: _showMoreLabels,
                       ),
                     ),
                   ),
@@ -757,15 +794,17 @@ Offset _mapOffset(Size size, double scale) {
 }
 
 class _SubwayMapPainter extends CustomPainter {
-  const _SubwayMapPainter({
+  _SubwayMapPainter({
     required this.selectedLine,
     required this.selectedStationId,
     required this.stationNames,
-  });
+    required this.showMoreLabels,
+  }) : super(repaint: showMoreLabels);
 
   final int? selectedLine;
   final String? selectedStationId;
   final Map<String, String> stationNames;
+  final ValueListenable<bool> showMoreLabels;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -806,40 +845,27 @@ class _SubwayMapPainter extends CustomPainter {
       );
     }
 
-    // 선택한 역은 마지막에 그려 강조 표시가 덮이지 않도록 합니다.
-    final stations = [
-      for (final station in SubwayMapData.stations)
-        if (station.id != selectedStationId) station,
-      for (final station in SubwayMapData.stations)
-        if (station.id == selectedStationId) station,
-    ];
+    final stations = SubwayMapData.stations
+        .where(
+          (station) => selectedLine == null || station.lines.contains(selectedLine),
+        )
+        .toList();
+    final occupied = <Rect>[];
+    SubwayMapStation? selected;
 
     for (final station in stations) {
-      final active =
-          selectedLine == null || station.lines.contains(selectedLine);
-      if (!active) continue;
+      final radius = _markerRadius(station);
+      occupied.add(
+        Rect.fromCircle(center: station.position, radius: radius + 0.7),
+      );
+      if (station.id == selectedStationId) {
+        selected = station;
+        continue;
+      }
 
-      final selected = station.id == selectedStationId;
       final color = SubwayMapData.colorForLine(
         selectedLine ?? station.lines.first,
       );
-      final radius = station.isTransfer ? 3.4 : 2.1;
-
-      if (selected) {
-        canvas.drawCircle(
-          station.position,
-          9,
-          Paint()..color = const Color(0xFFFFE3A1),
-        );
-        canvas.drawCircle(
-          station.position,
-          9,
-          Paint()
-            ..color = _navy
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.2,
-        );
-      }
 
       canvas.drawCircle(
         station.position,
@@ -858,56 +884,160 @@ class _SubwayMapPainter extends CustomPainter {
       if (station.isTransfer) {
         canvas.drawCircle(station.position, 1.1, Paint()..color = _navy);
       }
+    }
 
-      final name = stationNames[station.id];
-      final label = name == null || name.trim().isEmpty ? station.id : name;
-
-      final textPainter = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(
-            color: selected ? _navy : _textColor,
-            fontSize: selected ? 5.5 : 4,
-            fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-          ),
-        ),
-        maxLines: 1,
-        ellipsis: '…',
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: selected ? 72 : 42);
-
-      // 오른쪽 끝 역의 이름은 왼쪽에 표시합니다.
-      final rightX = station.position.dx + radius + 2;
-      final drawX =
-          rightX + textPainter.width > SubwayMapData.canvasSize.width - 2
-          ? station.position.dx - radius - 2 - textPainter.width
-          : rightX;
-      final drawY = math.max(0.0, station.position.dy - textPainter.height - 1);
-
-      final textOffset = Offset(drawX, drawY);
-
-      // 이름 뒤에 흰 배경을 넣어 노선과 글자가 겹칠 때 읽기 쉽게 합니다.
-      canvas.drawRect(
-        Rect.fromLTWH(
-          drawX - 0.7,
-          drawY - 0.3,
-          textPainter.width + 1.4,
-          textPainter.height + 0.6,
-        ),
-        Paint()..color = Colors.white,
-      );
-
-      textPainter.paint(canvas, textOffset);
-      textPainter.dispose();
+    // 선택한 역과 환승역 이름이 먼저 자리를 잡도록 합니다.
+    if (selected != null) {
+      final accent = selected.isTransfer
+          ? _navy
+          : SubwayMapData.colorForLine(selected.lines.first);
+      _paintSelectedMarker(canvas, selected.position, accent);
+      _paintStationLabel(canvas, selected, occupied, accent: accent);
+    }
+    for (final transfer in [true, false]) {
+      for (final station in stations) {
+        if (station != selected && station.isTransfer == transfer) {
+          _paintStationLabel(canvas, station, occupied);
+        }
+      }
     }
 
     canvas.restore();
+  }
+
+  double _markerRadius(SubwayMapStation station) {
+    if (station.id == selectedStationId) return 4.8;
+    return station.isTransfer ? 3.4 : 2.1;
+  }
+
+  void _paintSelectedMarker(
+    Canvas canvas,
+    Offset position,
+    Color accent,
+  ) {
+    const glowRadius = 11.0;
+    final glowBounds = Rect.fromCircle(center: position, radius: glowRadius);
+    canvas.drawCircle(
+      position,
+      glowRadius,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            accent.withValues(alpha: 0.30),
+            accent.withValues(alpha: 0.16),
+            accent.withValues(alpha: 0),
+          ],
+          stops: const [0, 0.60, 1],
+        ).createShader(glowBounds),
+    );
+    canvas.drawCircle(position, 4.8, Paint()..color = Colors.white);
+    canvas.drawCircle(position, 4.0, Paint()..color = accent);
+    canvas.drawCircle(position, 1.6, Paint()..color = Colors.white);
+  }
+
+  void _paintStationLabel(
+    Canvas canvas,
+    SubwayMapStation station,
+    List<Rect> occupied, {
+    Color? accent,
+  }) {
+    final selected = accent != null;
+    final name = stationNames[station.id];
+    final label = name == null || name.trim().isEmpty ? station.id : name;
+    final textPainter = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          color: selected ? _navy : _textColor,
+          fontSize: selected ? 5.5 : 4,
+          fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+        ),
+      ),
+      maxLines: 1,
+      ellipsis: '…',
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: selected ? 72 : 42);
+
+    final paddingX = selected ? 2.8 : 0.7;
+    final paddingY = selected ? 1.3 : 0.3;
+    final width = textPainter.width + paddingX * 2;
+    final height = textPainter.height + paddingY * 2;
+    final mapSize = SubwayMapData.canvasSize;
+    final center = station.position;
+    final gap = _markerRadius(station) + 1.5;
+    final left = center.dx - gap - width;
+    final right = center.dx + gap;
+    final above = center.dy - 1 - height;
+    final below = center.dy + 1;
+    final centeredX = center.dx - width / 2;
+    final centeredY = center.dy - height / 2;
+    final underMarker = Offset(centeredX, center.dy + gap);
+    final overMarker = Offset(centeredX, center.dy - gap - height);
+    final candidates = [
+      if (selected) ...[underMarker, overMarker],
+      Offset(right, above),
+      Offset(left, above),
+      Offset(right, below),
+      Offset(left, below),
+      if (!selected) ...[underMarker, overMarker],
+      Offset(right, centeredY),
+      Offset(left, centeredY),
+      // 확대할 때는 글자 크기를 줄이지 않고 주변 빈 자리도 확인합니다.
+      if (!selected && showMoreLabels.value) ...[
+        Offset(right + 3, above),
+        Offset(left - 3, above),
+        Offset(right + 3, below),
+        Offset(left - 3, below),
+        underMarker.translate(0, 3),
+        overMarker.translate(0, -3),
+      ],
+    ];
+
+    Rect? bounds;
+    for (final offset in candidates) {
+      final rect = offset & Size(width, height);
+      if (rect.left < 0 ||
+          rect.top < 0 ||
+          rect.right > mapSize.width ||
+          rect.bottom > mapSize.height ||
+          occupied.any(rect.inflate(0.75).overlaps)) {
+        continue;
+      }
+      bounds = rect;
+      break;
+    }
+
+    // 자리 여유가 없어도 선택한 역의 이름은 항상 남깁니다.
+    if (bounds == null && selected) {
+      bounds = Offset(
+        centeredX.clamp(0.0, mapSize.width - width).toDouble(),
+        (center.dy + gap).clamp(0.0, mapSize.height - height).toDouble(),
+      ) & Size(width, height);
+    }
+    if (bounds != null) {
+      occupied.add(bounds);
+      if (accent != null) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(bounds, const Radius.circular(3)),
+          Paint()
+            ..color = Color.alphaBlend(
+              accent.withValues(alpha: 0.10),
+              Colors.white,
+            ),
+        );
+      } else {
+        canvas.drawRect(bounds, Paint()..color = Colors.white);
+      }
+      textPainter.paint(canvas, bounds.topLeft + Offset(paddingX, paddingY));
+    }
+    textPainter.dispose();
   }
 
   @override
   bool shouldRepaint(covariant _SubwayMapPainter oldDelegate) {
     return oldDelegate.selectedLine != selectedLine ||
         oldDelegate.selectedStationId != selectedStationId ||
-        oldDelegate.stationNames != stationNames;
+        oldDelegate.stationNames != stationNames ||
+        oldDelegate.showMoreLabels != showMoreLabels;
   }
 }

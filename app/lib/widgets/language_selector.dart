@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../localization/app_strings.dart';
 
@@ -16,14 +17,49 @@ enum AppLanguage {
   final String label;
 }
 
-// 앱 실행 중 홈과 모임 입력 화면이 같은 선택값을 사용합니다.
-// 번역 기능과 영구 저장은 아직 연결하지 않습니다.
+// 모든 화면이 같은 언어를 사용하고, 다음 실행에도 선택을 유지합니다.
 class LanguageSettings {
   LanguageSettings._();
 
   static final ValueNotifier<AppLanguage> selected = ValueNotifier<AppLanguage>(
     AppLanguage.korean,
   );
+
+  static const _storageKey = 'app_language_v1';
+  static SharedPreferencesAsync? _storage;
+  static Future<void> _pending = Future<void>.value();
+
+  static Future<bool> initialize({SharedPreferencesAsync? storage}) async {
+    try {
+      _storage = storage ?? _storage ?? SharedPreferencesAsync();
+      final code = await _storage!.getString(_storageKey);
+      selected.value = AppLanguage.values.firstWhere(
+        (language) => language.code == code,
+        orElse: () => AppLanguage.korean,
+      );
+      return true;
+    } catch (_) {
+      // 읽기 실패가 앱 시작을 막거나 기존 저장값을 지우지 않게 합니다.
+      return false;
+    }
+  }
+
+  static Future<bool> select(AppLanguage language) {
+    // 연속으로 선택해도 마지막으로 고른 언어가 저장됩니다.
+    final result = _pending.then((_) async {
+      try {
+        _storage ??= SharedPreferencesAsync();
+        await _storage!.setString(_storageKey, language.code);
+        selected.value = language;
+        return true;
+      } catch (_) {
+        // 저장에 실패하면 현재 언어를 유지합니다.
+        return false;
+      }
+    });
+    _pending = result.then<void>((_) {});
+    return result;
+  }
 }
 
 class LanguageSelector extends StatelessWidget {
@@ -51,8 +87,16 @@ class LanguageSelector extends StatelessWidget {
             borderRadius: BorderRadius.circular(18),
             side: const BorderSide(color: _border),
           ),
-          onSelected: (language) {
-            LanguageSettings.selected.value = language;
+          onSelected: (language) async {
+            final saved = await LanguageSettings.select(language);
+            if (!context.mounted || saved) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  AppStrings.text('언어 설정을 저장하지 못했습니다. 다시 시도해 주세요.'),
+                ),
+              ),
+            );
           },
           itemBuilder: (context) {
             // 선택한 언어는 상단 버튼에 표시하고,
