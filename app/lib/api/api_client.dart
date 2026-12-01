@@ -205,36 +205,59 @@ class MeetingResult {
   final int maxTravelSec;
 }
 
-/// 주변 시설 종류. 화면에는 늘 이 순서로 보여 준다.
-const facilityCategories = [
-  'cafe',
-  'restaurant',
-  'convenience_store',
-  'pharmacy',
-  'restroom',
-];
-
 /// GET /stations/{id}/facilities의 시설 하나 (api-spec.md 4-1장).
-/// 응답의 ai_generated 값은 읽지 않는다: 화면에 쓰지 않기로 했다 (2026-11-25 이진 결정).
+/// 2026-12-02부터 카카오 로컬 API로 찾은 실제 장소다. 예전 서버(배포 전)는 AI 예시를
+/// 예전 모양(category, name, detail만)으로 보내므로, 새 값은 모두 없어도 되게 읽는다.
 class Facility {
   const Facility({
     required this.category,
     required this.name,
-    required this.detail,
+    this.detail = '',
+    this.nameRomanized,
+    this.distanceM,
+    this.placeUrl,
   });
 
   factory Facility.fromJson(Map<String, dynamic> json) => Facility(
     category: json['category'] as String,
     name: json['name'] as String,
-    detail: json['detail'] as String,
+    detail: json['detail'] as String? ?? '',
+    nameRomanized: json['name_romanized'] as String?,
+    distanceM: (json['distance_m'] as num?)?.toInt(),
+    placeUrl: json['place_url'] as String?,
   );
 
-  /// cafe, restaurant, convenience_store, pharmacy, restroom 중 하나
+  /// 시설 종류: cafe, florist, bank 등 20개 (data/meeting_situations.dart). 예전 서버는 restroom도 보낸다
   final String category;
+
+  /// 가게 이름. 카카오에서 온 한국어 이름 그대로
   final String name;
 
-  /// 위치 안내 한 줄. 예: "2번 출구 · 도보 3분"
+  /// 예전 앱용 위치 글자. 새 서버는 "120 m", 예전 서버는 "2번 출구 · 도보 3분"
   final String detail;
+
+  /// 가게 이름의 로마자 표기 (서버가 국어의 로마자 표기법으로 만듦). 한글이 없으면 null
+  final String? nameRomanized;
+
+  /// 역에서 떨어진 거리(미터). 예전 서버는 null
+  final int? distanceM;
+
+  /// 카카오맵 장소 페이지 주소. 예전 서버는 null
+  final String? placeUrl;
+}
+
+/// GET /stations/{id}/facilities 응답에서 화면이 쓰는 부분.
+/// 응답의 ai_generated·cached 값은 읽지 않는다 (예전 앱이 깨지지 않게 서버가 남겨 둔 값).
+class NearbyFacilities {
+  const NearbyFacilities({required this.items, this.source});
+
+  /// 서버가 준 순서 그대로 (상황 표의 종류 순서, 종류 안에서는 가까운 순서)
+  final List<Facility> items;
+
+  /// 'kakao'면 카카오에서 찾은 실제 장소 ("장소 정보: 카카오맵"을 보여 준다). 예전 서버는 null
+  final String? source;
+
+  bool get fromKakao => source == 'kakao';
 }
 
 /// 챗봇 답에 딸려 오는 문장 카드: 역무원에게 보여 줄 한국어 문장.
@@ -323,12 +346,10 @@ class ApiClient {
   final String _baseUrl;
 
   /// 역 목록은 바뀌지 않으므로 언어별로 한 번만 받아 둔다.
+  /// 주변 시설은 받아 두지 않는다: 카카오 장소 정보는 저장하지 않기로 했다 (2026-12-02).
   final Map<String, Future<List<Station>>> _stations = {};
   final Map<String, Map<String, String>> _stationNames = {};
   List<Station>? _stationLookup;
-
-  /// 주변 시설도 같은 역·언어면 바뀌지 않으므로 한 번만 받아 둔다 ('역 ID/언어' → 목록).
-  final Map<String, Future<List<Facility>>> _facilities = {};
 
   Future<List<Station>> stations(String lang) {
     return _stations[lang] ??= _get('/stations?lang=$lang')
@@ -451,33 +472,38 @@ class ApiClient {
     return MeetingResult.fromJson(json);
   }
 
-  /// GET /stations/{id}/facilities?lang=. [lang]은 앱 언어 코드 (ko, en, ja, zh-Hans, zh-Hant, vi).
-  /// 늘 [facilityCategories] 순서로 돌려준다. 실패한 결과는 저장하지 않는다 (다시 시도할 수 있게).
-  Future<List<Facility>> facilities(String stationId, String lang) {
-    final key = '$stationId/$lang';
-    return _facilities[key] ??=
-        _get(
-              '/stations/${Uri.encodeComponent(stationId)}/facilities'
-              '?lang=${Uri.encodeQueryComponent(lang)}',
-            )
-            .then((json) {
-              final items = [
-                for (final f in json['facilities'] as List)
-                  Facility.fromJson(f as Map<String, dynamic>),
-              ];
-              int rank(Facility f) {
-                final i = facilityCategories.indexOf(f.category);
-                return i < 0 ? facilityCategories.length : i;
-              }
-
-              items.sort((a, b) => rank(a).compareTo(rank(b)));
-              return items;
-            })
-            .catchError((Object error) {
-              _facilities.remove(key);
-              throw error;
-            });
+  /// GET /stations/{id}/facilities?lang=&situation=. 추천역 주변 시설 (카카오에서 찾은 실제 장소).
+  /// [lang]은 앱 언어 코드 (ko, en, ja, zh-Hans, zh-Hant, vi), [situation]은 모임 상황 8개 중 하나.
+  /// 서버가 준 순서 그대로 돌려준다. 받아 두지 않고 부를 때마다 새로 부른다 (카카오 정보는 저장하지 않음).
+  Future<NearbyFacilities> facilities(
+    String stationId,
+    String lang, {
+    String situation = 'default',
+  }) async {
+    final json = await _get(
+      '/stations/${Uri.encodeComponent(stationId)}/facilities'
+      '?lang=${Uri.encodeQueryComponent(lang)}'
+      '&situation=${Uri.encodeQueryComponent(situation)}',
+    );
+    return NearbyFacilities(
+      items: [
+        for (final f in json['facilities'] as List)
+          Facility.fromJson(f as Map<String, dynamic>),
+      ],
+      source: json['source'] as String?,
+    );
   }
+
+  /// POST /explain (type=facilities). AI 시설 안내: 서버가 카카오로 시설을 다시 찾아 [explainLang]으로 설명한다.
+  /// 시설 목록은 보내지 않는다 (서버가 앱이 보낸 목록을 믿지 않음). 서버도 저장하지 않는다.
+  Future<String> explainFacilities({
+    required String stationId,
+    required String situation,
+    required String explainLang,
+  }) => _explain('facilities', {
+    'station_id': stationId,
+    'situation': situation,
+  }, explainLang);
 
   /// POST /explain (type=route). 서버가 경로를 다시 계산해서 [explainLang]으로 설명한다.
   /// [lang]은 역 이름 언어(ko·en), [explainLang]은 설명 언어(ko, en, ja, zh-Hans, zh-Hant, vi).
@@ -507,6 +533,7 @@ class ApiClient {
   }, explainLang);
 
   /// [request]에는 /routes 또는 /meeting-station에 보내는 요청 본문을 그대로 넣는다 (api-spec.md 4장).
+  /// type=facilities는 {station_id, situation}.
   Future<String> _explain(
     String type,
     Map<String, dynamic> request,

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../api/api_client.dart';
 import '../data/favorite_meetings.dart';
+import '../data/meeting_situations.dart';
 import '../data/subway_map_data.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
@@ -63,9 +64,11 @@ class MeetingResultScreen extends StatefulWidget {
     required this.departures,
     required this.criteria,
     required this.criteriaLabel,
+    this.situation = defaultSituation,
     this.client,
   }) : savedMeeting = null;
 
+  /// 저장한 모임역을 연다. 저장한 모임 상황으로 주변 시설을 새로 불러온다 (시설은 저장하지 않음).
   MeetingResultScreen.saved({
     super.key,
     required FavoriteMeeting meeting,
@@ -73,6 +76,7 @@ class MeetingResultScreen extends StatefulWidget {
   }) : savedMeeting = meeting,
        criteria = meeting.criteria,
        criteriaLabel = meetingCriteriaLabel(meeting.criteria),
+       situation = meeting.situation,
        departures = [
          for (final participant in meeting.result.participants)
            participant.start.name,
@@ -81,6 +85,9 @@ class MeetingResultScreen extends StatefulWidget {
   final List<String> departures;
   final String criteria;
   final String criteriaLabel;
+
+  /// 모임 상황 (data/meeting_situations.dart). 주변 시설 종류만 바꾸고 추천역은 바꾸지 않는다.
+  final String situation;
   final FavoriteMeeting? savedMeeting;
 
   /// 서버 연결. 테스트에서 가짜 서버를 넣을 때만 준다 (없으면 앱 전체가 쓰는 apiClient).
@@ -97,10 +104,17 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   Future<String>? _explanation;
   String? _loadedExplanation;
 
-  /// 추천역 주변 시설. 결과와 따로 불러오고, 역·앱 언어가 바뀌면 다시 부른다.
-  Future<List<Facility>>? _facilityList;
+  /// 지금 고른 모임 상황. 주변 시설과 AI 시설 안내를 이 상황으로 부른다.
+  late final String _situation = widget.situation;
+
+  /// 추천역 주변 시설 (카카오 실제 장소). 결과와 따로 불러오고, 역·상황이 바뀌면 다시 부른다.
+  /// 가게 이름은 한국어라서 앱 언어가 바뀌어도 다시 부르지 않는다 (로마자 표시만 바뀐다).
+  Future<NearbyFacilities>? _facilityList;
   String? _facilityKey;
-  List<Facility>? _loadedFacilities;
+
+  /// AI 시설 안내. 시설 목록이 보인 뒤에 따로 부르고, 역·상황·앱 언어가 바뀌면 다시 부른다.
+  Future<String>? _facilityGuide;
+  String? _facilityGuideKey;
 
   ApiClient get _client => widget.client ?? apiClient;
 
@@ -139,8 +153,6 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     if (saved != null) {
       _result = Future.value((saved.result, saved.lines));
       _loadedExplanation = saved.explanation;
-      _loadedFacilities = saved.facilities;
-      _facilityList = Future.value(saved.facilities);
       return;
     }
 
@@ -209,8 +221,9 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     return _explanation = request;
   }
 
-  /// 별을 먼저 누른 뒤에 AI 추천 이유나 주변 시설이 도착하면, 저장해 둔 즐겨찾기에도 채워 넣는다.
+  /// 별을 먼저 누른 뒤에 AI 추천 이유가 도착하면, 저장해 둔 즐겨찾기에도 채워 넣는다.
   /// 채워 넣지 않으면 즐겨찾기에서 열 때 "저장된 AI 추천 이유가 없어요"로 남는다.
+  /// 주변 시설은 저장하지 않는다 (카카오 장소 정보는 저장하지 않기로 함, 2026-12-02).
   Future<void> _fillSavedFavorite() async {
     if (widget.savedMeeting != null) return;
     final request = _result;
@@ -222,9 +235,8 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
           criteria: widget.criteria,
           result: data.$1,
           lines: data.$2,
-        ).key,
+        ).meetingKey,
         explanation: _loadedExplanation,
-        facilities: _loadedFacilities ?? const [],
       );
     } catch (_) {
       // 추천 결과를 받지 못했으면 저장한 것도 없다.
@@ -287,10 +299,10 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
       result: data.$1,
       lines: data.$2,
       explanation: _loadedExplanation,
-      facilities: _loadedFacilities ?? const [],
+      situation: _situation,
     );
     final saved = await FavoriteMeetings.setSaved(meeting, shouldSave);
-    // 저장하는 사이에 도착한 AI 추천 이유·주변 시설이 있으면 마저 채운다.
+    // 저장하는 사이에 도착한 AI 추천 이유가 있으면 마저 채운다.
     if (saved && shouldSave) unawaited(_fillSavedFavorite());
     if (!mounted) return;
     if (!saved) {
@@ -301,11 +313,15 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   }
 
   Future<void> _shareMeeting(MeetingResult result) async {
+    // 가게 이름은 넣지 않는다 (카카오 장소 정보를 다른 곳에 옮기지 않으려고).
     final summary = [
       'SubFit · ${_t('추천 만남역')} · ${result.station.name}',
       _t('선택한 기준: {criteria} · 참여 인원: {count}명', {
         'criteria': _criteriaText,
         'count': result.participants.length,
+      }),
+      _t('모임 상황: {situation}', {
+        'situation': _t(meetingSituationLabel(_situation)),
       }),
       '',
       for (final (index, participant) in result.participants.indexed)
@@ -545,6 +561,7 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
             criteria: widget.criteria,
             result: data.$1,
             lines: data.$2,
+            situation: _situation,
           );
 
     return Padding(
@@ -843,25 +860,18 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     );
   }
 
-  /// 추천역 주변 시설 (GET /stations/{id}/facilities). 앱 언어 그대로 부른다.
-  /// 서버가 AI로 만든 예시지만, 화면에는 그 사실을 표시하지 않는다 (2026-11-25 이진 결정).
-  /// 앱 언어가 바뀌면 화면 전체가 다시 그려지면서 새 언어로 부른다
-  /// (같은 역·언어는 apiClient가 한 번만 부른다).
-  Future<List<Facility>> _facilitiesFor(String stationId, String lang) {
-    if (widget.savedMeeting != null) return _facilityList!;
-    final key = '$stationId/$lang';
+  /// 추천역 주변 시설 (GET /stations/{id}/facilities): 카카오 로컬 API로 찾은 실제 장소.
+  /// 고른 모임 상황에 맞는 종류만 오고, 서버가 준 순서 그대로 보여 준다.
+  /// 받은 목록은 이 화면에서만 쓰고 저장하지 않는다 (즐겨찾기에도 넣지 않음, 2026-12-02).
+  Future<NearbyFacilities> _facilitiesFor(String stationId) {
+    final key = '$stationId/$_situation';
     if (_facilityList == null || _facilityKey != key) {
       _facilityKey = key;
-      _loadedFacilities = null;
-      late final Future<List<Facility>> request;
-      request = _client.facilities(stationId, lang).then((items) {
-        if (identical(_facilityList, request)) {
-          _loadedFacilities = items;
-          unawaited(_fillSavedFavorite());
-        }
-        return items;
-      });
-      _facilityList = request;
+      _facilityList = _client.facilities(
+        stationId,
+        _explainLang,
+        situation: _situation,
+      );
     }
     return _facilityList!;
   }
@@ -869,40 +879,75 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   void _retryFacilities() {
     setState(() {
       _facilityList = null;
+      _facilityGuide = null;
     });
   }
 
-  static IconData _facilityIcon(String category) {
-    switch (category) {
-      case 'cafe':
-        return Icons.local_cafe_outlined;
-      case 'restaurant':
-        return Icons.restaurant_outlined;
-      case 'convenience_store':
-        return Icons.local_convenience_store_outlined;
-      case 'pharmacy':
-        return Icons.local_pharmacy_outlined;
-      case 'restroom':
-        return Icons.wc_outlined;
+  /// AI 시설 안내 (POST /explain의 type=facilities). 서버가 시설을 다시 찾아 앱 언어로 설명한다.
+  /// 서버도 저장하지 않아서, 즐겨찾기에서 열 때도 새로 부른다.
+  Future<String> _facilityGuideFor(String stationId) {
+    final key = '$stationId/$_situation/$_explainLang';
+    if (_facilityGuide == null || _facilityGuideKey != key) {
+      _facilityGuideKey = key;
+      _facilityGuide = _client.explainFacilities(
+        stationId: stationId,
+        situation: _situation,
+        explainLang: _explainLang,
+      );
     }
-    return Icons.place_outlined;
+    return _facilityGuide!;
+  }
+
+  void _retryFacilityGuide() {
+    setState(() {
+      _facilityGuide = null;
+    });
+  }
+
+  /// 가게 이름. 한국어가 아닌 화면에서는 로마자 읽는 법을 괄호로 붙인다:
+  /// "먹골숯불갈비 (Meokgolsutbulgalbi)". 한글이 없는 이름(로마자 없음)은 그대로.
+  String _facilityName(Facility item) {
+    final romanized = item.nameRomanized;
+    if (_explainLang == 'ko' || romanized == null || romanized.isEmpty) {
+      return item.name;
+    }
+    return '${item.name} ($romanized)';
+  }
+
+  /// 거리 한 줄: "120 m · 도보 2분". 예전 서버(거리 값 없음)는 받은 detail 글자 그대로.
+  String _facilityDistance(Facility item) {
+    final meters = item.distanceM;
+    if (meters == null) return item.detail;
+    return _t('{meters} m · 도보 {minutes}분', {
+      'meters': meters,
+      'minutes': walkMinutes(meters),
+    });
   }
 
   Widget _buildFacilities(String stationId) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          _t('주변 인프라'),
-          style: const TextStyle(
-            color: _textColor,
-            fontSize: 18,
-            fontWeight: FontWeight.w900,
-          ),
+        // 제목 옆에 고른 모임 상황. 이름이 길면 다음 줄로 넘어간다.
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              _t('주변 인프라'),
+              style: const TextStyle(
+                color: _textColor,
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+            _buildSituationTag(),
+          ],
         ),
         const SizedBox(height: 12),
-        FutureBuilder<List<Facility>>(
-          future: _facilitiesFor(stationId, _explainLang),
+        FutureBuilder<NearbyFacilities>(
+          future: _facilitiesFor(stationId),
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
               return Row(
@@ -954,8 +999,8 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
               );
             }
 
-            final items = snapshot.data!;
-            if (items.isEmpty) {
+            final data = snapshot.data!;
+            if (data.items.isEmpty) {
               return Text(
                 _t('주변 시설 정보가 없습니다.'),
                 style: const TextStyle(
@@ -967,7 +1012,21 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
             }
 
             return Column(
-              children: [for (final item in items) _buildFacilityRow(item)],
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final item in data.items) _buildFacilityRow(item),
+                // 카카오에서 찾은 실제 장소일 때만 출처를 적고 AI 시설 안내를 붙인다.
+                // 예전 서버(배포 전)는 source가 없고 AI 시설 안내도 모른다.
+                if (data.fromKakao) ...[
+                  Text(
+                    _t('장소 정보: 카카오맵'),
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(color: _muted, fontSize: 10),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildFacilityGuide(stationId),
+                ],
+              ],
             );
           },
         ),
@@ -975,10 +1034,33 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     );
   }
 
+  Widget _buildSituationTag() {
+    return Container(
+      key: const Key('facility-situation'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: _lightBackground,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        _t(meetingSituationLabel(_situation)),
+        style: const TextStyle(
+          color: _navy,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  /// 시설 한 줄: 종류 아이콘, 종류 이름(앱 언어), 가게 이름, 거리·도보 시간.
   Widget _buildFacilityRow(Facility item) {
+    final distance = _facilityDistance(item);
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
             width: 36,
@@ -987,7 +1069,7 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
               color: _lightBackground,
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(_facilityIcon(item.category), color: _navy, size: 19),
+            child: Icon(facilityIcon(item.category), color: _navy, size: 19),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -995,20 +1077,129 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  item.name,
+                  _t(facilityKindLabel(item.category)),
                   style: const TextStyle(
-                    color: _textColor,
-                    fontSize: 14,
+                    color: _muted,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  item.detail,
-                  style: const TextStyle(color: _muted, fontSize: 12),
+                  _facilityName(item),
+                  style: const TextStyle(
+                    color: _textColor,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    height: 1.4,
+                  ),
                 ),
+                if (distance.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    distance,
+                    style: const TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ],
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// AI 시설 안내 칸. 시설 목록을 먼저 보여 주고 안내는 따로 기다린다 (AI 추천 이유와 같은 방식).
+  Widget _buildFacilityGuide(String stationId) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _lightBackground,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome, color: _navy, size: 16),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _t('AI 시설 안내'),
+                  style: const TextStyle(
+                    color: _textColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          FutureBuilder<String>(
+            future: _facilityGuideFor(stationId),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return Row(
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        _t('시설 안내를 만드는 중입니다…'),
+                        style: const TextStyle(color: _muted, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                );
+              }
+
+              if (snapshot.hasError) {
+                final error = snapshot.error;
+                final message = error is ApiException && error.code == 'NETWORK'
+                    ? '서버에 연결할 수 없습니다.'
+                    : '지금은 AI 시설 안내를 만들 수 없습니다. 잠시 후 다시 시도해 주세요.';
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _t(message),
+                      style: const TextStyle(
+                        color: _muted,
+                        fontSize: 12,
+                        height: 1.5,
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('facility-guide-retry'),
+                      onPressed: _retryFacilityGuide,
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(_t('다시 시도')),
+                      style: TextButton.styleFrom(
+                        foregroundColor: _navy,
+                        padding: EdgeInsets.zero,
+                      ),
+                    ),
+                  ],
+                );
+              }
+
+              return Text(
+                snapshot.data ?? '',
+                style: const TextStyle(
+                  color: _textColor,
+                  fontSize: 12,
+                  height: 1.7,
+                ),
+              );
+            },
           ),
         ],
       ),

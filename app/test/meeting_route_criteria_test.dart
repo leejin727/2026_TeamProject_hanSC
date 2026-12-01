@@ -173,9 +173,11 @@ void main() {
     await tester.tap(share);
     await tester.pumpAndSettle();
     final preview = tester.widget<SelectableText>(find.byType(SelectableText));
+    // 모임 상황은 한 줄로 넣고, 가게 이름은 넣지 않는다
     const expected =
         'SubFit · 추천 만남역 · 교대\n'
-        '선택한 기준: 공평성 · 참여 인원: 2명\n\n'
+        '선택한 기준: 공평성 · 참여 인원: 2명\n'
+        '모임 상황: 기본\n\n'
         '나 · 신도림 · 20분 · 환승 1회\n'
         '친구 1 · 서울역 · 30분 · 환승 2회';
     expect(preview.data, expected);
@@ -247,10 +249,13 @@ void main() {
     expect(saved.lines, [2, 3]);
     expect(saved.result.participants.last.travelSec, 1800);
     expect(saved.explanation, '저장할 AI 추천 이유');
-    expect(saved.facilities.single.name, '테스트 카페');
+    expect(saved.situation, 'default'); // 주변 시설은 저장하지 않고 상황만 저장한다
 
     await tester.pumpWidget(
-      const MaterialApp(key: ValueKey('favorites'), home: FavoritesScreen()),
+      MaterialApp(
+        key: const ValueKey('favorites'),
+        home: FavoritesScreen(client: api),
+      ),
     );
     await tester.pumpAndSettle();
     expect(find.text('서울역 → 신도림'), findsOneWidget);
@@ -266,7 +271,8 @@ void main() {
     expect(find.text('친구 1 · 서울역'), findsOneWidget);
     expect(find.text('저장할 AI 추천 이유'), findsOneWidget);
     expect(find.text('테스트 카페'), findsOneWidget);
-    expect(paths, beforeOpening);
+    // 저장한 결과는 다시 계산하지 않고, 주변 시설만 저장한 상황으로 새로 부른다
+    expect(paths.sublist(beforeOpening.length), ['/stations/207/facilities']);
 
     await tester.tap(find.byTooltip('즐겨찾기 해제'));
     await tester.pumpAndSettle();

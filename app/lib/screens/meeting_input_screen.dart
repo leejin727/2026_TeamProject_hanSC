@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../api/api_client.dart';
+import '../data/meeting_situations.dart';
 import 'favorites_screen.dart';
 import 'meeting_result_screen.dart';
 import 'subway_map_screen.dart';
@@ -16,7 +18,10 @@ const _border = Color(0xFFD2DAE6);
 enum _RecommendationCriteria { fastest, fairest, fewestTransfers }
 
 class MeetingInputScreen extends StatefulWidget {
-  const MeetingInputScreen({super.key});
+  const MeetingInputScreen({super.key, this.client});
+
+  /// 서버 연결. 테스트에서 가짜 서버를 넣을 때만 준다 (없으면 앱 전체가 쓰는 apiClient).
+  final ApiClient? client;
 
   @override
   State<MeetingInputScreen> createState() => _MeetingInputScreenState();
@@ -34,6 +39,9 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
   final List<TextEditingController> _removedControllers = [];
 
   _RecommendationCriteria _criteria = _RecommendationCriteria.fastest;
+
+  // 모임 상황: 추천역은 바꾸지 않고, 결과 화면의 주변 시설 종류만 바꾼다 (서버 situation 값).
+  String _situation = defaultSituation;
 
   @override
   void initState() {
@@ -146,6 +154,8 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
           departures: departures,
           criteria: criteria,
           criteriaLabel: criteriaLabel,
+          situation: _situation,
+          client: widget.client,
         ),
       ),
     );
@@ -207,6 +217,26 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
                         ),
                         const SizedBox(height: 10),
                         _buildCriteriaSelector(),
+                        const SizedBox(height: 24),
+                        Text(
+                          AppStrings.text('모임 상황'),
+                          style: const TextStyle(
+                            color: _textColor,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          AppStrings.text('고른 상황에 맞는 시설을 추천역 주변에서 찾아 드려요'),
+                          style: const TextStyle(
+                            color: _muted,
+                            fontSize: 12,
+                            height: 1.5,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _buildSituationSelector(),
                         const SizedBox(height: 24),
                         FilledButton(
                           onPressed: _findMeetingStation,
@@ -426,6 +456,7 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
           Expanded(
             child: StationAutocomplete(
               controller: _controllers[index],
+              api: widget.client,
               textInputAction: index == _controllers.length - 1
                   ? TextInputAction.done
                   : TextInputAction.next,
@@ -556,6 +587,51 @@ class _MeetingInputScreenState extends State<MeetingInputScreen> {
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
           ),
+        ),
+      ),
+    );
+  }
+
+  // 상황 이름이 길어서(예: 결혼식·돌잔치·가족행사) 한 줄에 다 들어가지 않으면 다음 줄로 넘긴다.
+  // 고른 버튼은 추천 기준과 같은 모양: 흰 바탕, 남색 테두리와 글자.
+  Widget _buildSituationSelector() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final entry in meetingSituations.entries)
+          _buildSituationButton(value: entry.key, label: entry.value),
+      ],
+    );
+  }
+
+  Widget _buildSituationButton({required String value, required String label}) {
+    final selected = _situation == value;
+
+    return Semantics(
+      selected: selected,
+      child: TextButton(
+        key: Key('situation-$value'),
+        onPressed: () {
+          setState(() {
+            _situation = value;
+          });
+        },
+        style: TextButton.styleFrom(
+          foregroundColor: selected ? _navy : _muted,
+          backgroundColor: selected ? Colors.white : _lightBackground,
+          minimumSize: const Size(0, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          side: BorderSide(
+            color: selected ? _navy : Colors.transparent,
+            width: 1.5,
+          ),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        ),
+        child: Text(
+          AppStrings.text(label),
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
         ),
       ),
     );

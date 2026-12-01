@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../api/api_client.dart';
 import '../data/favorite_meetings.dart';
 import '../data/favorite_routes.dart';
+import '../data/meeting_situations.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
 import 'meeting_result_screen.dart';
@@ -36,13 +37,19 @@ String _normalizeStationName(String value) {
 }
 
 class FavoritesScreen extends StatefulWidget {
-  const FavoritesScreen({super.key});
+  const FavoritesScreen({super.key, this.client});
+
+  /// 서버 연결. 테스트에서 가짜 서버를 넣을 때만 준다 (없으면 앱 전체가 쓰는 apiClient).
+  /// 저장한 모임역을 열면 주변 시설을 새로 불러오므로 그 화면에도 같은 연결을 넘긴다.
+  final ApiClient? client;
 
   @override
   State<FavoritesScreen> createState() => _FavoritesScreenState();
 }
 
 class _FavoritesScreenState extends State<FavoritesScreen> {
+  ApiClient get _api => widget.client ?? apiClient;
+
   Map<String, String> _namesKo = const {};
   Map<String, String> _namesEn = const {};
   Map<String, String> _idByName = const {};
@@ -69,8 +76,8 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
       // 노선도와 동일한 역 목록 API를 사용합니다.
       // API에서 이미 받은 목록은 같은 실행 중 재사용합니다.
       final results = await Future.wait([
-        apiClient.stations('ko'),
-        apiClient.stations('en'),
+        _api.stations('ko'),
+        _api.stations('en'),
       ]);
       FavoriteRoutes.reconcile();
 
@@ -377,8 +384,10 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
             child: InkWell(
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (context) =>
-                      MeetingResultScreen.saved(meeting: meeting),
+                  builder: (context) => MeetingResultScreen.saved(
+                    meeting: meeting,
+                    client: widget.client,
+                  ),
                 ),
               ),
               child: Padding(
@@ -428,6 +437,12 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                           }),
                           style: const TextStyle(color: _muted, fontSize: 12),
                         ),
+                        // 같은 모임을 다른 상황으로 저장한 것과 구분되게 (기본 상황은 적지 않는다)
+                        if (meeting.situation != defaultSituation)
+                          Text(
+                            _t(meetingSituationLabel(meeting.situation)),
+                            style: const TextStyle(color: _muted, fontSize: 12),
+                          ),
                       ],
                     ),
                   ],
@@ -474,6 +489,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                       departure: route.departure,
                       arrival: route.arrival,
                       recordRecentSearch: true,
+                      client: widget.client,
                     ),
                   ),
                 );

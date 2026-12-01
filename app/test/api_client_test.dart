@@ -105,9 +105,21 @@ void main() {
         requests.add(lang);
         return jsonResponse({
           'stations': [
-            {'id': '101', 'name': lang == 'ko' ? '서울대입구' : 'Seoul National University', 'lines': [1]},
-            {'id': '102', 'name': lang == 'ko' ? '동서울' : 'East Seoul', 'lines': [1]},
-            {'id': '103', 'name': lang == 'ko' ? '서울역' : 'Seoul Station', 'lines': [1]},
+            {
+              'id': '101',
+              'name': lang == 'ko' ? '서울대입구' : 'Seoul National University',
+              'lines': [1],
+            },
+            {
+              'id': '102',
+              'name': lang == 'ko' ? '동서울' : 'East Seoul',
+              'lines': [1],
+            },
+            {
+              'id': '103',
+              'name': lang == 'ko' ? '서울역' : 'Seoul Station',
+              'lines': [1],
+            },
           ],
         });
       }),
@@ -295,6 +307,112 @@ void main() {
 
     expect((await api.stationById('207', 'ko'))?.lines, [2, 3]);
     expect(await api.stationById('999', 'ko'), isNull);
+  });
+
+  test('주변 시설은 모임 상황을 실어 부르고, 받아 두지 않고 매번 새로 부른다', () async {
+    final urls = <Uri>[];
+    final api = ApiClient(
+      baseUrl: 'http://test',
+      client: MockClient((request) async {
+        urls.add(request.url);
+        // docs/api-spec.md 4-1장 모양 (가게 이름은 지어낸 것)
+        return jsonResponse({
+          'station': {'id': '701', 'name': 'Meokgol'},
+          'situation': 'family_event',
+          'facilities': [
+            {
+              'category': 'florist',
+              'name': '가나 꽃집',
+              'name_romanized': 'Gana Kkotjip',
+              'distance_m': 150,
+              'detail': '150 m',
+              'place_url': 'https://place.map.kakao.com/f1',
+            },
+            {
+              'category': 'cafe',
+              'name': 'Test Coffee',
+              'name_romanized': null,
+              'distance_m': 20,
+              'detail': '20 m',
+              'place_url': 'https://place.map.kakao.com/c1',
+            },
+          ],
+          'source': 'kakao',
+          'ai_generated': false,
+          'cached': false,
+        });
+      }),
+    );
+
+    final nearby = await api.facilities('701', 'en', situation: 'family_event');
+    expect(urls.single.path, '/stations/701/facilities');
+    expect(urls.single.queryParameters, {
+      'lang': 'en',
+      'situation': 'family_event',
+    });
+    expect(nearby.fromKakao, isTrue);
+    // 서버가 준 순서 그대로 (앱이 다시 줄 세우지 않는다)
+    expect([for (final f in nearby.items) f.category], ['florist', 'cafe']);
+    final florist = nearby.items.first;
+    expect(florist.name, '가나 꽃집');
+    expect(florist.nameRomanized, 'Gana Kkotjip');
+    expect(florist.distanceM, 150);
+    expect(florist.placeUrl, 'https://place.map.kakao.com/f1');
+    expect(nearby.items.last.nameRomanized, isNull);
+
+    await api.facilities('701', 'en', situation: 'family_event');
+    expect(urls, hasLength(2)); // 카카오 장소 정보는 앱 메모리에도 담아 두지 않는다
+  });
+
+  test('예전 서버의 주변 시설 모양(detail만)도 읽는다', () async {
+    final api = ApiClient(
+      baseUrl: 'http://test',
+      client: MockClient(
+        (request) async => jsonResponse({
+          'station': {'id': '701', 'name': '먹골'},
+          'facilities': [
+            {'category': 'restroom', 'name': '역사 내 화장실', 'detail': '대합실'},
+          ],
+          'ai_generated': true,
+          'cached': true,
+        }),
+      ),
+    );
+    final nearby = await api.facilities('701', 'ko');
+    expect(nearby.fromKakao, isFalse);
+    expect(nearby.source, isNull);
+    final item = nearby.items.single;
+    expect(
+      (item.category, item.name, item.detail),
+      ('restroom', '역사 내 화장실', '대합실'),
+    );
+    expect(item.distanceM, isNull);
+    expect(item.nameRomanized, isNull);
+  });
+
+  test('AI 시설 안내는 역과 상황만 보낸다 (시설 목록은 서버가 다시 찾는다)', () async {
+    Map<String, dynamic>? sent;
+    final api = ApiClient(
+      baseUrl: 'http://test',
+      client: MockClient((request) async {
+        sent = jsonDecode(request.body) as Map<String, dynamic>;
+        return jsonResponse({
+          'explanation': '가나 꽃집은 150 m 거리예요.',
+          'cached': false,
+        });
+      }),
+    );
+    final text = await api.explainFacilities(
+      stationId: '701',
+      situation: 'family_event',
+      explainLang: 'ja',
+    );
+    expect(text, '가나 꽃집은 150 m 거리예요.');
+    expect(sent, {
+      'type': 'facilities',
+      'request': {'station_id': '701', 'situation': 'family_event'},
+      'lang': 'ja',
+    });
   });
 
   test('서버 오류는 오류 코드로 바꾼다', () async {
