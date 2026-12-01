@@ -84,8 +84,9 @@ class DeviceVoiceInput implements VoiceInput {
       await _speech.listen(
         onResult: (result) => _onWords?.call(result.recognizedWords),
         listenOptions: SpeechListenOptions(
-          // 안드로이드와 iOS 모두 이 모양의 언어 이름표를 받는다.
-          localeId: language == 'ko' ? 'ko_KR' : 'en_US',
+          // 언어 이름표는 붙임표(-)로 잇는 표준 모양으로 넘긴다. 안드로이드, iOS,
+          // 브라우저가 모두 받는 모양이다 (밑줄 모양 ko_KR은 브라우저 표준이 아니다).
+          localeId: language == 'ko' ? 'ko-KR' : 'en-US',
           partialResults: true,
           cancelOnError: true,
         ),
