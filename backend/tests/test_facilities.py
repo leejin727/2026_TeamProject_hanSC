@@ -1,13 +1,9 @@
-"""GET /stations/{station_id}/facilities 테스트 (주변 시설 AI 예시).
+"""GET /stations/{station_id}/facilities 테스트 (카카오 로컬 API로 찾은 실제 장소, 2026-12-02).
 
-한국어 목록을 먼저 만들고 다른 언어는 그 목록을 번역한다 (2026-11-25). 번역 답의 항목 수·category 순서가
-한국어와 다르면 다시 부르는지도 여기서 본다.
-진짜 Gemini와 진짜 DB는 부르지 않는다. 그래서 API 키나 PostgreSQL이 없는 컴퓨터에서도 통과한다.
-- Gemini: client._get_facility_client를 가짜(FakeGemini)로 바꾼다
-- 캐시: load_cached/save_cached를 메모리 사전으로 바꾼다
+진짜 카카오는 부르지 않는다 (CI에는 키가 없다). 실제 HTTP 요청 함수(kakao._send)를 가짜(FakeKakao)로 바꾼다.
+가짜 장소 이름·주소·좌표는 모두 지어낸 것이다. 실제 카카오 응답을 복사해 넣지 않는다 (카카오 응답은 저장하지 않기로 함).
 """
 
-import json
 import logging
 from types import SimpleNamespace
 
@@ -15,44 +11,78 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from app.ai import client as ai_client
-from app.ai import facilities as ai_facilities
+from app.ai import explain as ai_explain
+from app.db import connection as db_connection
 from app.main import app
+from app.places import kakao, nearby
+from app.places.situations import KINDS, SITUATIONS
 
-FIVE = [
-    {"category": "cafe", "name": "모란 커피", "detail": "2번 출구 · 도보 3분"},
-    {"category": "restaurant", "name": "모란 국밥", "detail": "4번 출구 · 도보 5분"},
-    {"category": "convenience_store", "name": "GS25 모란역점", "detail": "1번 출구 · 도보 1분"},
-    {"category": "pharmacy", "name": "모란 약국", "detail": "3번 출구 · 도보 2분"},
-    {"category": "restroom", "name": "공중화장실", "detail": "역 안 · 대합실"},
-]
-FIVE_EN = [{**f, "name": "Moran Coffee", "detail": "Exit 2 · 3 min walk"} for f in FIVE]  # 한글 없는 답
-FIVE_JA = [{**f, "name": "モラン コーヒー", "detail": "2番出口 · 徒歩3分"} for f in FIVE]
-FIVE_VI = [{**f, "name": "Cà phê Moran", "detail": "Lối ra 2 · đi bộ 3 phút"} for f in FIVE]
-SWAPPED = [FIVE_EN[1], FIVE_EN[0], *FIVE_EN[2:]]  # cafe와 restaurant 순서가 바뀐 번역
+KEY = "test-kakao-key"  # 가짜 키
+
+# 역 이름 검색(카테고리 SW8) → 가짜 역. 먹골(701)은 서울, 모란(705)은 경기에 있는 것으로 지어냈다
+STATIONS = {
+    "먹골역": [{"id": "s701", "place_name": "먹골역 7호선", "address_name": "서울 가상구 가상동 1",
+              "x": "127.0001", "y": "37.6001"}],
+    "모란역": [{"id": "s705", "place_name": "모란역 8호선", "address_name": "경기 가상시 가상동 2",
+              "x": "127.1002", "y": "37.4002"}],
+}
 
 
-class FakeGemini:
-    """genai.Client에서 쓰는 부분(client.models.generate_content)만 흉내 낸다.
+def place(pid: str, name: str, distance: int | None, category_name: str = "") -> dict:
+    """가짜 장소 하나. category_name은 카카오 분류 이름 모양 (키워드 종류는 이것으로 거른다)."""
+    return {"id": pid, "place_name": name, "distance": "" if distance is None else str(distance),
+            "place_url": f"https://place.map.kakao.com/{pid}", "x": "127.0001", "y": "37.6001",
+            "address_name": "서울 가상구 가상동 3", "category_name": category_name,
+            "category_group_code": "", "phone": ""}
 
-    answers를 주면 부를 때마다 그 목록에서 차례로 답하고, 다 쓰면 answer로 답한다.
-    """
 
-    def __init__(self, answer: object = FIVE, error: Exception | None = None, answers: list | None = None):
-        self.models = self
-        self.answer = answer
-        self.answers = list(answers or [])
+# 카테고리 코드나 검색어 → 가까운 순서의 가짜 장소 (지어낸 이름)
+PLACES = {
+    "CE7": [place("c1", "가나다 커피", 120), place("c2", "라마바 커피", 250), place("c3", "사아자 커피", 400)],
+    "FD6": [place("r1", "가나 국밥", 90), place("r2", "다라 분식", 300)],
+    "CS2": [place("v1", "모의편의점 먹골역점", 60)],
+    "PM9": [place("p1", "가상약국", 200), place("p2", "Test Pharmacy", 700)],
+    "꽃집": [place("f1", "가나 꽃집", 150, "가정,생활 > 꽃집,꽃배달")],
+    "BK9": [place("b1", "가상은행 먹골지점", 330)],
+    "PK6": [],  # 주차장이 반경 안에 없음 → 그 종류는 건너뛴다
+}
+
+
+class FakeKakao:
+    """kakao._send(url, params, key)를 흉내 낸다. 부른 기록(calls)과 받은 키(keys)를 남긴다."""
+
+    def __init__(self, stations=None, places=None, error: Exception | None = None, status: int = 200,
+                 body: object = None):
+        self.stations = STATIONS if stations is None else stations
+        self.places = PLACES if places is None else places
         self.error = error
-        self.calls = []
+        self.status = status
+        self.body = body  # 주면 모양이 틀린 응답으로 쓴다
+        self.calls: list[tuple[str, dict]] = []
+        self.keys: list[str] = []
 
-    def generate_content(self, model, contents, config):
-        self.calls.append({"contents": contents, "system": config.system_instruction,
-                           "mime": config.response_mime_type})
+    def __call__(self, url, params, key):
+        kind = "keyword" if url.endswith("/keyword.json") else "category"
+        self.calls.append((kind, dict(params)))
+        self.keys.append(key)
         if self.error:
             raise self.error
-        answer = self.answers.pop(0) if self.answers else self.answer
-        text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-        return SimpleNamespace(text=text)
+        if self.status != 200:
+            return SimpleNamespace(status_code=self.status, json=lambda: {"message": "가짜 오류 내용"})
+        if self.body is not None:
+            return SimpleNamespace(status_code=200, json=lambda: self.body)
+        if kind == "keyword" and params.get("category_group_code") == "SW8":
+            docs = self.stations.get(params["query"], [])
+        elif kind == "category":
+            docs = self.places.get(params["category_group_code"], [])
+        else:
+            docs = self.places.get(params["query"], [])
+        return SimpleNamespace(status_code=200, json=lambda: {"documents": docs[: params["size"]], "meta": {}})
+
+    def searches(self) -> list[str]:
+        """역 찾기를 뺀 시설 검색들 (카테고리 코드나 검색어)."""
+        return [p.get("query") or p["category_group_code"] for kind, p in self.calls
+                if p.get("category_group_code") != "SW8"]
 
 
 @pytest.fixture(scope="module")
@@ -61,22 +91,18 @@ def client():
         yield c
 
 
-@pytest.fixture(autouse=True)
-def cache(monkeypatch):
-    store = {}
-    monkeypatch.setattr(ai_facilities, "load_cached", lambda sid, lang: store.get((sid, lang)))
-    monkeypatch.setattr(ai_facilities, "save_cached", lambda sid, lang, items: store.setdefault((sid, lang), items))
-    return store
-
-
-def use_gemini(monkeypatch, **kwargs) -> FakeGemini:
-    fake = FakeGemini(**kwargs)
-    monkeypatch.setattr(ai_client, "_get_facility_client", lambda: fake)
+def use_kakao(monkeypatch, **kwargs) -> FakeKakao:
+    monkeypatch.setenv("KAKAO_REST_API_KEY", KEY)
+    fake = FakeKakao(**kwargs)
+    monkeypatch.setattr(kakao, "_send", fake)
     return fake
 
 
-def get(client, station_id="705", lang="ko"):
-    return client.get(f"/stations/{station_id}/facilities", params={"lang": lang} if lang else None)
+def get(client, station_id="701", lang="ko", situation=None):
+    params = {"lang": lang} if lang else {}
+    if situation is not None:
+        params["situation"] = situation
+    return client.get(f"/stations/{station_id}/facilities", params=params)
 
 
 def error(response):
@@ -84,133 +110,254 @@ def error(response):
     return response.status_code, err["code"], err.get("details")
 
 
-# ----- 정상 + 캐시 -----
+# ----- 상황·종류 표 -----
 
-def test_first_call_generates_then_cached(client, monkeypatch):
-    gemini = use_gemini(monkeypatch)
-    first = get(client)
-    assert first.status_code == 200
-    assert first.json() == {
-        "station": {"id": "705", "name": "모란"},
-        "facilities": FIVE,
-        "ai_generated": True,
-        "cached": False,
-    }
-    second = get(client)
-    assert second.json()["cached"] is True
-    assert second.json()["facilities"] == FIVE
-    assert len(gemini.calls) == 1  # 두 번째는 Gemini를 부르지 않는다
+def test_eight_situations_each_have_four_kinds_with_a_search_method():
+    assert list(SITUATIONS) == ["default", "family_event", "celebration", "drinks",
+                                "study", "date", "travel", "errands"]
+    for kinds in SITUATIONS.values():
+        assert len(kinds) == 4 and len(set(kinds)) == 4
+        assert all(k in KINDS for k in kinds)
+    assert len(KINDS) == 20
+    assert {k for kinds in SITUATIONS.values() for k in kinds} == set(KINDS)  # 20개 모두 어딘가에 쓰인다
+    for kind in KINDS.values():
+        assert bool(kind.category) != bool(kind.keywords)  # 카테고리와 키워드 중 하나만
 
 
-def test_other_language_translates_the_korean_list(client, monkeypatch, cache):
-    # 언어가 달라도 같은 가게가 보이도록: 한국어 목록을 먼저 만들고(1번째 호출) 그 목록을 번역한다(2번째 호출)
-    gemini = use_gemini(monkeypatch, answers=[FIVE, FIVE_JA])
-    response = get(client, lang="ja")
+# ----- 정상 -----
+
+def test_default_situation_answers_four_kinds_in_order(client, monkeypatch):
+    fake = use_kakao(monkeypatch)
+    response = get(client)  # situation 생략 → default
     assert response.status_code == 200
-    assert response.json()["station"] == {"id": "705", "name": "Moran"}  # ko가 아니면 영어 이름
-    assert response.json()["facilities"] == FIVE_JA
-    make, translate = gemini.calls
-    assert '"station_name_ko": "모란"' in make["contents"]
-    assert "모란 커피" in translate["contents"]  # 방금 만든 한국어 목록을 번역한다
-    assert '"station_name_en": "Moran"' in translate["contents"]  # 역·지명은 영어 이름을 기준으로
-    assert "日本語" in translate["system"]
-    assert "katakana" in translate["system"]  # 일본어는 한국 지명을 가타카나로
-    assert translate["mime"] == "application/json"  # JSON 모양으로만 답하게 한다
-    assert cache == {("705", "ko"): FIVE, ("705", "ja"): FIVE_JA}  # 한국어 목록도 저장한다
+    body = response.json()
+    assert body["station"] == {"id": "701", "name": "먹골"}
+    assert body["situation"] == "default"
+    assert (body["source"], body["ai_generated"], body["cached"]) == ("kakao", False, False)
+    assert [(f["category"], f["name"]) for f in body["facilities"]] == [
+        ("cafe", "가나다 커피"), ("cafe", "라마바 커피"),  # 종류마다 가까운 순서로 2곳까지 (3번째는 빠짐)
+        ("restaurant", "가나 국밥"), ("restaurant", "다라 분식"),
+        ("convenience_store", "모의편의점 먹골역점"),
+        ("pharmacy", "가상약국"), ("pharmacy", "Test Pharmacy"),
+    ]
+    assert body["facilities"][0] == {
+        "category": "cafe",
+        "name": "가나다 커피",
+        "name_romanized": "Ganada Keopi",
+        "distance_m": 120,
+        "detail": "120 m",  # 예전 앱이 보여 주는 글자
+        "place_url": "https://place.map.kakao.com/c1",
+    }
+    assert body["facilities"][4]["name_romanized"] == "Mouipyeonuijeom Meokgollyeokjeom"
+    assert body["facilities"][6]["name_romanized"] is None  # 한글이 없으면 null
+    # 역 찾기 1번 + 종류 4번
+    station_kind, station_params = fake.calls[0]
+    assert station_kind == "keyword"
+    assert station_params["query"] == "먹골역" and station_params["category_group_code"] == "SW8"
+    assert sorted(fake.searches()) == sorted(["CE7", "FD6", "CS2", "PM9"])
+    for kind, params in fake.calls[1:]:
+        assert kind == "category"
+        assert (params["x"], params["y"]) == ("127.0001", "37.6001")  # 찾은 역 좌표 주변
+        assert (params["radius"], params["sort"]) == (800, "distance")
 
 
-def test_saved_korean_list_is_reused_for_every_language(client, monkeypatch, cache):
-    cache[("705", "ko")] = FIVE
-    gemini = use_gemini(monkeypatch, answers=[FIVE_EN, FIVE_VI])
-    assert get(client, lang="en").json()["facilities"] == FIVE_EN
-    assert get(client, lang="vi").json()["facilities"] == FIVE_VI
-    assert len(gemini.calls) == 2  # 한국어는 다시 만들지 않고 번역만 두 번
-    assert all("모란 커피" in call["contents"] for call in gemini.calls)  # 둘 다 같은 한국어 목록에서
-    assert "katakana" not in gemini.calls[1]["system"]  # 가타카나 규칙은 일본어에만
+def test_situation_changes_kinds_and_search_methods(client, monkeypatch):
+    fake = use_kakao(monkeypatch)
+    body = get(client, situation="family_event").json()
+    assert body["situation"] == "family_event"
+    # florist, bank, parking(없음 → 건너뜀), cafe 순서
+    assert [f["category"] for f in body["facilities"]] == ["florist", "bank", "cafe", "cafe"]
+    assert sorted(fake.searches()) == sorted(["꽃집", "BK9", "PK6", "CE7"])
+    florist = next(p for kind, p in fake.calls if p.get("query") == "꽃집")
+    assert "category_group_code" not in florist  # 꽃집은 키워드 검색
+    assert (florist["radius"], florist["sort"]) == (800, "distance")
 
 
-# ----- 번역 답 검사 (Gemini 없이 가짜 답으로) -----
-
-def test_check_translation_accepts_same_count_and_order():
-    text = json.dumps(FIVE_EN, ensure_ascii=False)
-    assert ai_facilities.check_translation(text, FIVE, "en") == FIVE_EN
-
-
-@pytest.mark.parametrize("answer, reason", [
-    (FIVE_EN[:4], "항목 수"),          # 하나가 빠짐
-    (FIVE_EN + FIVE_EN[:1], "항목 수"),  # 하나가 더 있음
-    (SWAPPED, "category 순서"),         # 순서가 바뀜
-    (FIVE, "한글"),                     # 번역하지 않고 한국어 그대로
-    ("not json", "모양"),
-])
-def test_check_translation_rejects_a_list_that_differs_from_korean(answer, reason):
-    text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-    with pytest.raises(ValueError, match=reason):
-        ai_facilities.check_translation(text, FIVE, "en")
+def test_every_situation_answers(client, monkeypatch):
+    use_kakao(monkeypatch)
+    for situation, kinds in SITUATIONS.items():
+        body = get(client, situation=situation).json()
+        assert body["situation"] == situation
+        order = [kinds.index(f["category"]) for f in body["facilities"]]
+        assert order == sorted(order)  # 표의 종류 순서를 지킨다
+        assert all(order.count(i) <= nearby.PER_KIND for i in set(order))
 
 
-def test_wrong_translation_is_asked_again(client, monkeypatch, cache):
-    cache[("705", "ko")] = FIVE
-    gemini = use_gemini(monkeypatch, answers=[SWAPPED, FIVE_EN])  # 처음엔 순서가 틀리고 다시 부르면 맞다
-    assert get(client, lang="en").json()["facilities"] == FIVE_EN
-    assert len(gemini.calls) == 2
+def test_keyword_falls_back_to_next_word(client, monkeypatch):
+    places = {**PLACES, "복사": [], "인쇄": [place("x1", "가나 인쇄", 210, "서비스,산업 > 인쇄,복사")],
+              "스터디카페": [], "백화점": [], "쇼핑몰": [], "시장": [place("m1", "가상시장", 500, "가정,생활 > 시장")]}
+    fake = use_kakao(monkeypatch, places=places)
+    study = get(client, situation="study").json()["facilities"]
+    assert ("print_shop", "가나 인쇄") in [(f["category"], f["name"]) for f in study]
+    assert fake.searches().count("복사") == 1 and fake.searches().count("인쇄") == 1
+    travel = get(client, situation="travel").json()["facilities"]
+    assert [(f["category"], f["name"]) for f in travel] == [("shopping", "가상시장")]
+    shopping = [w for w in fake.searches() if w in ("백화점", "쇼핑몰", "시장")]
+    assert shopping == ["백화점", "쇼핑몰", "시장"]  # 결과가 없으면 다음 말로, 이 순서
 
 
-def test_translation_still_wrong_returns_503_and_is_not_saved(client, monkeypatch, cache):
-    cache[("705", "ko")] = FIVE
-    gemini = use_gemini(monkeypatch, answer=FIVE_EN[:4])  # 몇 번을 불러도 하나가 빠진 답
-    assert error(get(client, lang="en")) == (503, "AI_UNAVAILABLE", None)
-    assert len(gemini.calls) == ai_facilities.TRANSLATE_TRIES
-    assert ("705", "en") not in cache
+def test_places_are_filtered_by_kakao_category_name(client, monkeypatch):
+    # 키워드는 가게 이름에만 들어가도 나온다. 분류 이름이 그 종류가 아니면 빼고, 쓸 곳이 없으면 다음 말로 찾는다
+    places = {**PLACES, "AT4": [], "환전": [], "PO3": [],
+              "HP8": [place("h1", "가상동물병원", 20, "가정,생활 > 반려동물 > 동물병원"),
+                      place("h2", "가상내과의원", 80, "의료,건강 > 병원 > 내과")],
+              "백화점": [place("d1", "가상주방백화점", 100, "가정,생활 > 생활용품점 > 주방용품")],
+              "쇼핑몰": [place("o1", "가상몰", 120, "가정,생활 > 통신판매 > 인터넷쇼핑몰")],
+              "시장": [place("k1", "가상시장 커피점", 90, "음식점 > 카페"),
+                     place("k2", "가상전통시장", 300, "가정,생활 > 시장")],
+              "물품보관함": [place("l1", "가상 무인보관함", 50, "서비스,산업 > 보관,저장 > 물품보관소")]}
+    fake = use_kakao(monkeypatch, places=places)
+    travel = get(client, situation="travel").json()["facilities"]
+    assert [(f["category"], f["name"]) for f in travel] == [("shopping", "가상전통시장"),
+                                                            ("luggage_storage", "가상 무인보관함")]
+    assert [w for w in fake.searches() if w in ("백화점", "쇼핑몰", "시장")] == ["백화점", "쇼핑몰", "시장"]
+    errands = get(client, situation="errands").json()["facilities"]
+    assert ("hospital", "가상내과의원") in [(f["category"], f["name"]) for f in errands]
+    assert "가상동물병원" not in [f["name"] for f in errands]  # 병원에서 동물병원은 뺀다
+    florist = [p for p in places["꽃집"]]
+    use_kakao(monkeypatch, places={**places, "꽃집": [{**florist[0], "category_name": "음식점 > 카페"}]})
+    family = get(client, situation="family_event").json()["facilities"]
+    assert "florist" not in [f["category"] for f in family]  # 이름에 "꽃집"이 있어도 분류가 카페면 쓰지 않는다
 
 
-def test_answer_is_cleaned_one_per_category_in_fixed_order(client, monkeypatch):
-    messy = [FIVE[4], {**FIVE[0], "name": " 모란 커피  "}, {**FIVE[0], "name": "두 번째 카페"}, FIVE[2]]
-    use_gemini(monkeypatch, answer=messy)
-    items = get(client).json()["facilities"]
-    assert [i["category"] for i in items] == ["cafe", "convenience_store", "restroom"]
-    assert items[0]["name"] == "모란 커피"  # 같은 종류가 여러 개면 첫 번째만, 앞뒤 빈칸은 지운다
+def test_same_place_in_two_kinds_is_shown_once(client, monkeypatch):
+    # 술집이면서 음식점인 곳: drinks는 bar가 먼저라 bar에만 보이고, restaurant는 다음 가까운 곳으로 채운다
+    places = {**PLACES, "술집": [place("r1", "가나 국밥", 90, "음식점 > 술집")], "노래방": []}
+    use_kakao(monkeypatch, places=places)
+    items = get(client, situation="drinks").json()["facilities"]
+    assert [(f["category"], f["name"]) for f in items] == [
+        ("bar", "가나 국밥"), ("restaurant", "다라 분식"), ("convenience_store", "모의편의점 먹골역점")]
+
+
+def test_distance_is_computed_when_kakao_gives_none(client, monkeypatch):
+    places = {**PLACES, "CE7": [{**place("c9", "가나다 커피", None), "x": "127.0001", "y": "37.6011"}]}
+    use_kakao(monkeypatch, places=places)
+    cafe = get(client).json()["facilities"][0]
+    assert 100 <= cafe["distance_m"] <= 120  # 위도 0.001도 ≈ 111m
+    assert cafe["detail"] == f"{cafe['distance_m']} m"
+
+
+def test_station_name_follows_lang(client, monkeypatch):
+    use_kakao(monkeypatch)
+    assert get(client, lang="ko").json()["station"] == {"id": "701", "name": "먹골"}
+    assert get(client, lang="ja").json()["station"] == {"id": "701", "name": "Meokgol"}  # ko가 아니면 영어 이름
+    assert get(client, station_id="705", lang="en").json()["station"] == {"id": "705", "name": "Moran"}
+
+
+def test_kakao_is_called_again_every_time(client, monkeypatch):
+    # 카카오 응답은 서버 메모리에도 담아 두지 않는다
+    fake = use_kakao(monkeypatch)
+    get(client)
+    get(client)
+    assert [p.get("query") for _, p in fake.calls].count("먹골역") == 2
+
+
+# ----- 역 찾기 -----
+
+def test_station_not_found_returns_empty_list(client, monkeypatch):
+    fake = use_kakao(monkeypatch, stations={})
+    response = get(client)
+    assert response.status_code == 200
+    assert response.json()["facilities"] == []
+    assert len(fake.calls) == 1  # 시설은 찾지 않는다
+
+
+def test_station_is_picked_by_name_and_region_order(monkeypatch):
+    stations = {"먹골역": [
+        {"place_name": "먹골시장역 9호선", "address_name": "서울 가상구", "x": "1", "y": "1"},  # 이름이 다름
+        {"place_name": "먹골역 1호선", "address_name": "부산 가상구", "x": "2", "y": "2"},
+        {"place_name": "먹골역 2호선", "address_name": "인천 가상구", "x": "3", "y": "3"},
+        {"place_name": "먹골역 3호선", "address_name": "경기 가상시", "x": "4", "y": "4"},
+    ]}
+    use_kakao(monkeypatch, stations=stations)
+    assert nearby.find_station("먹골") == ("4", "4")  # 서울 > 경기 > 인천
+    stations["먹골역"].append({"place_name": "먹골역 4호선", "address_name": "서울 가상구", "x": "5", "y": "5"})
+    assert nearby.find_station("먹골") == ("5", "5")
+    use_kakao(monkeypatch, stations={"먹골역": [stations["먹골역"][1]]})
+    assert nearby.find_station("먹골") is None  # 부산에만 있으면 쓰지 않는다
+
+
+def test_station_query_adds_yeok_once():
+    assert nearby.station_query("먹골") == "먹골역"
+    assert nearby.station_query("서울역") == "서울역"
 
 
 # ----- 오류 -----
 
-@pytest.mark.parametrize("bad_answer", ["not json", "[]", json.dumps([{"category": "bar", "name": "x", "detail": "y"}])])
-def test_bad_answer_returns_503_and_is_not_cached(client, monkeypatch, cache, bad_answer):
-    use_gemini(monkeypatch, answer=bad_answer)
-    assert error(get(client)) == (503, "AI_UNAVAILABLE", None)
-    assert cache == {}
-
-
-def test_korean_answer_for_other_language_is_rejected(client, monkeypatch, cache):
-    # 실제로 ja 요청에 한국어로 답한 적이 있다. 번역이 한국어 그대로 오면 저장하지 않고 503
-    use_gemini(monkeypatch, answer=FIVE)  # 한국어 만들기도, 번역도 한국어(FIVE)로 온다
-    assert error(get(client, lang="ja")) == (503, "AI_UNAVAILABLE", None)
-    assert cache == {("705", "ko"): FIVE}  # 번역 원본인 한국어 목록만 남는다
-    use_gemini(monkeypatch, answer=FIVE_EN)
-    assert get(client, lang="ja").status_code == 200  # 한글만 없으면 통과 (영어 고유명사는 허용)
-
-
-def test_timeout_returns_503(client, monkeypatch):
-    use_gemini(monkeypatch, error=httpx2.ReadTimeout("timed out"))
-    assert error(get(client)) == (503, "AI_UNAVAILABLE", None)
-
-
-def test_missing_facility_key_returns_503_without_using_explain_key(client, monkeypatch, caplog):
+@pytest.mark.parametrize("fake_kwargs", [
+    {"error": httpx2.ReadTimeout("timed out")},
+    {"error": httpx2.ConnectError("no network")},
+    {"status": 401},
+    {"status": 429},
+    {"body": {"no_documents": True}},
+])
+def test_kakao_failure_returns_503(client, monkeypatch, caplog, fake_kwargs):
     caplog.set_level(logging.WARNING, logger="subfit")
-    monkeypatch.setenv("GEMINI_API_KEY", "explain-key-is-set")  # 설명용 키가 있어도
-    monkeypatch.setenv("GEMINI_FACILITY_API_KEY", "")           # 시설용 키가 없으면 대신 쓰지 않는다
-    monkeypatch.setattr(ai_client, "_facility_client", None)
+    use_kakao(monkeypatch, **fake_kwargs)
     response = get(client)
-    assert error(response) == (503, "AI_UNAVAILABLE", None)
-    assert "GEMINI_FACILITY_API_KEY" not in response.text  # 원인은 응답이 아니라
-    assert "GEMINI_FACILITY_API_KEY" in caplog.text        # 서버 로그에만 남긴다
+    assert error(response) == (503, "PLACES_UNAVAILABLE", None)
+    assert "주변 시설 불러오기 실패" in caplog.text  # 원인은 서버 로그에만
+    assert KEY not in caplog.text and KEY not in response.text  # 키는 어디에도 남기지 않는다
+    assert "가짜 오류 내용" not in caplog.text  # 카카오 응답 내용도 로그에 남기지 않는다
 
 
-def test_unknown_station_bad_lang_and_missing_lang(client, monkeypatch):
-    gemini = use_gemini(monkeypatch)
+def test_failure_while_searching_kinds_returns_503(client, monkeypatch):
+    fake = use_kakao(monkeypatch)
+    real = fake.__call__
+
+    def fail_on_cafe(url, params, key):
+        if params.get("category_group_code") == "CE7":
+            raise httpx2.ReadTimeout("timed out")
+        return real(url, params, key)
+
+    monkeypatch.setattr(kakao, "_send", fail_on_cafe)
+    assert error(get(client)) == (503, "PLACES_UNAVAILABLE", None)
+
+
+def test_missing_kakao_key_returns_503(client, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING, logger="subfit")
+    fake = use_kakao(monkeypatch)
+    monkeypatch.setenv("KAKAO_REST_API_KEY", "")
+    response = get(client)
+    assert error(response) == (503, "PLACES_UNAVAILABLE", None)
+    assert "KAKAO_REST_API_KEY" not in response.text  # 원인은 응답이 아니라
+    assert "KAKAO_REST_API_KEY" in caplog.text        # 서버 로그에만 남긴다
+    assert fake.calls == []
+
+
+def test_key_goes_only_into_the_header(client, monkeypatch):
+    fake = use_kakao(monkeypatch)
+    response = get(client)
+    assert set(fake.keys) == {KEY}  # 헤더에 넣을 키
+    assert all(KEY not in str(params) for _, params in fake.calls)  # 검색 인자에는 없다
+    assert KEY not in response.text
+
+
+def test_unknown_situation_station_and_lang(client, monkeypatch):
+    fake = use_kakao(monkeypatch)
+    code, name, details = error(get(client, situation="picnic"))
+    assert (code, name, details["field"]) == (400, "VALIDATION_ERROR", "situation")
+    assert details["supported"] == list(SITUATIONS)
     assert error(get(client, station_id="999")) == (400, "STATION_NOT_FOUND", {"station_id": "999"})
     code, name, details = error(get(client, lang="fr"))
     assert (code, name, details["field"]) == (400, "VALIDATION_ERROR", "lang")
     code, name, details = error(get(client, lang=None))
     assert (code, name, details) == (422, "INVALID_REQUEST", {"field": "lang"})
-    assert gemini.calls == []
+    assert fake.calls == []
+
+
+# ----- DB에 쓰지 않음 -----
+
+def test_facilities_api_does_not_touch_the_db(client, monkeypatch):
+    touched = []
+
+    def no_db(*args, **kwargs):
+        touched.append(args)
+        raise AssertionError("DB에 접속하면 안 된다")
+
+    monkeypatch.setattr(db_connection, "connect", no_db)
+    monkeypatch.setattr(ai_explain, "connect", no_db)
+    use_kakao(monkeypatch)
+    for situation in SITUATIONS:
+        assert get(client, situation=situation).status_code == 200
+    assert touched == []

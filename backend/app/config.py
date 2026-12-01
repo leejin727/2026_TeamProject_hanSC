@@ -43,9 +43,16 @@ def get_gemini_api_key() -> str:
 
 
 def get_gemini_facility_api_key() -> str:
-    """주변 시설(AI 예시)용 키. 설명용 키와 사용량을 나누려고 따로 둔다 (팀 결정 2026-11-18).
+    """주변 시설용 Gemini 키. 설명용 키와 사용량을 나누려고 따로 둔다 (팀 결정 2026-11-18).
+    AI 시설 안내(POST /explain의 type=facilities, 2026-12-02)와 예전 예시 만들기 스크립트가 쓴다.
     비어 있어도 GEMINI_API_KEY로 대신 쓰지 않는다."""
     return _require("GEMINI_FACILITY_API_KEY")
+
+
+def get_kakao_api_key() -> str:
+    """카카오 로컬 API의 REST API 키. 역 주변 실제 장소를 찾을 때 쓴다 (2026-12-02).
+    요청 헤더에만 넣고, 출력·로그·커밋에 남기지 않는다."""
+    return _require("KAKAO_REST_API_KEY")
 
 
 # 설계서에는 gemini-3.7-flash로 적었지만, 2026-10-08부터 지원 종료 예정(deprecated)이고 요청이
