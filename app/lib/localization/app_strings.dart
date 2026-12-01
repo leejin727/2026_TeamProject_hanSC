@@ -533,6 +533,20 @@ class AppStrings {
       '醫院·政府機關·銀行辦事',
       'Bệnh viện · Cơ quan công · Ngân hàng',
     ],
+    '모임 상황 바꾸기': [
+      'Change occasion',
+      '集まりの種類を変更',
+      '更改聚会类型',
+      '更改聚會類型',
+      'Đổi loại buổi gặp',
+    ],
+    '추천역은 그대로 두고 주변 시설만 바꿔요': [
+      'The meeting station stays the same; only nearby places change.',
+      '待ち合わせ駅はそのままで、周辺施設だけが変わります。',
+      '推荐车站不变，只更换周边设施。',
+      '推薦車站不變，只更換周邊設施。',
+      'Ga hẹn gặp giữ nguyên, chỉ đổi các địa điểm xung quanh.',
+    ],
     '모임 상황: {situation}': [
       'Occasion: {situation}',
       '集まりの種類：{situation}',

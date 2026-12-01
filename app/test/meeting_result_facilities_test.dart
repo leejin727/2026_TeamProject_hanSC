@@ -64,6 +64,9 @@ class FakeServer {
   /// AI 시설 안내 요청 본문을 부른 순서대로
   final guideCalls = <Map<String, dynamic>>[];
 
+  /// 모임역 계산(POST /meeting-station)을 부른 횟수
+  int meetingCalls = 0;
+
   /// 주변 시설 응답 (기본은 새 서버 모양)
   List<Map<String, Object?>> facilities = _kakaoFacilities;
   String? source = 'kakao';
@@ -96,6 +99,7 @@ class FakeServer {
         });
       }
       if (path == '/meeting-station') {
+        meetingCalls++;
         final names = _names[jsonDecode(request.body)['lang']]!;
         Map<String, Object?> ref(String id) => {'id': id, 'name': names[id]};
         return jsonResponse({
@@ -376,6 +380,47 @@ void main() {
     expect(find.text('시설 안내 (ko): 가나 꽃집은 150 m 거리입니다.'), findsOneWidget);
     expect(server.guideCalls, hasLength(2));
     expect(server.facilityCalls, hasLength(1)); // 안내만 다시 부른다
+  });
+
+  testWidgets('결과 화면에서 모임 상황을 바꾸면 추천역은 그대로 두고 시설과 안내만 다시 부른다', (tester) async {
+    final server = await openResult(tester);
+    final meetingCalls = server.meetingCalls;
+
+    final tag = find.byKey(const Key('facility-situation'));
+    await tester.ensureVisible(tag);
+    await tester.tap(tag);
+    await tester.pumpAndSettle();
+    expect(find.text('추천역은 그대로 두고 주변 시설만 바꿔요'), findsOneWidget);
+    expect(find.byKey(const Key('choose-situation-errands')), findsOneWidget);
+
+    final drinks = find.byKey(const Key('choose-situation-drinks'));
+    await tester.ensureVisible(drinks);
+    await tester.tap(drinks);
+    await tester.pumpAndSettle();
+
+    expect(find.text('추천역은 그대로 두고 주변 시설만 바꿔요'), findsNothing); // 목록이 닫힌다
+    expect(find.text('회식·술자리·뒤풀이'), findsOneWidget); // 제목 옆 상황 이름이 바뀐다
+    expect(find.text('결혼식·돌잔치·가족행사'), findsNothing);
+    expect(
+      [for (final call in server.facilityCalls) call['situation']],
+      ['family_event', 'drinks'],
+    );
+    expect(
+      [for (final call in server.guideCalls) call['request']['situation']],
+      ['family_event', 'drinks'],
+    );
+    expect(server.meetingCalls, meetingCalls); // 추천역은 다시 계산하지 않는다
+    expect(find.text('먹골'), findsWidgets);
+
+    // 같은 상황을 다시 고르면 아무것도 다시 부르지 않는다
+    await tester.ensureVisible(tag);
+    await tester.tap(tag);
+    await tester.pumpAndSettle();
+    final same = find.byKey(const Key('choose-situation-drinks'));
+    await tester.ensureVisible(same);
+    await tester.tap(same);
+    await tester.pumpAndSettle();
+    expect(server.facilityCalls, hasLength(2));
   });
 
   // 입력 화면 → 결과 화면. 고른 상황(없으면 기본)이 결과 화면과 시설 요청에 실려야 한다.

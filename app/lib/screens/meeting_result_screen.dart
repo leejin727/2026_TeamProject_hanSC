@@ -105,7 +105,8 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
   String? _loadedExplanation;
 
   /// 지금 고른 모임 상황. 주변 시설과 AI 시설 안내를 이 상황으로 부른다.
-  late final String _situation = widget.situation;
+  /// 결과 화면에서도 바꿀 수 있다 (추천역은 그대로, 시설 칸만 다시 부른다).
+  late String _situation = widget.situation;
 
   /// 추천역 주변 시설 (카카오 실제 장소). 결과와 따로 불러오고, 역·상황이 바뀌면 다시 부른다.
   /// 가게 이름은 한국어라서 앱 언어가 바뀌어도 다시 부르지 않는다 (로마자 표시만 바뀐다).
@@ -1034,23 +1035,101 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     );
   }
 
+  /// 제목 옆의 모임 상황. 누르면 다른 상황을 고를 수 있다.
   Widget _buildSituationTag() {
-    return Container(
-      key: const Key('facility-situation'),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: _lightBackground,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        _t(meetingSituationLabel(_situation)),
-        style: const TextStyle(
-          color: _navy,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
+    return Tooltip(
+      message: _t('모임 상황 바꾸기'),
+      child: TextButton(
+        key: const Key('facility-situation'),
+        onPressed: _chooseSituation,
+        style: TextButton.styleFrom(
+          backgroundColor: _lightBackground,
+          foregroundColor: _navy,
+          minimumSize: const Size(0, 32),
+          padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+          shape: const StadiumBorder(),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                _t(meetingSituationLabel(_situation)),
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Icon(Icons.expand_more, size: 16),
+          ],
         ),
       ),
     );
+  }
+
+  /// 아래에서 올라오는 목록으로 모임 상황을 고른다. 추천역은 그대로 두고,
+  /// 시설 목록과 AI 시설 안내만 새 상황으로 다시 부른다 (키에 상황이 들어 있어서 저절로 다시 부름).
+  Future<void> _chooseSituation() async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+                child: Text(
+                  _t('모임 상황'),
+                  style: const TextStyle(
+                    color: _textColor,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Text(
+                  _t('추천역은 그대로 두고 주변 시설만 바꿔요'),
+                  style: const TextStyle(color: _muted, fontSize: 12),
+                ),
+              ),
+              for (final entry in meetingSituations.entries)
+                ListTile(
+                  key: Key('choose-situation-${entry.key}'),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                  selected: entry.key == _situation,
+                  selectedColor: _navy,
+                  textColor: _textColor,
+                  title: Text(
+                    _t(entry.value),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  trailing: entry.key == _situation
+                      ? const Icon(Icons.check, color: _navy)
+                      : null,
+                  onTap: () => Navigator.of(sheetContext).pop(entry.key),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || chosen == null || chosen == _situation) return;
+    setState(() {
+      _situation = chosen;
+    });
   }
 
   /// 시설 한 줄: 종류 아이콘, 종류 이름(앱 언어), 가게 이름, 거리·도보 시간.
