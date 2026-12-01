@@ -1,4 +1,9 @@
-"""POST /explain 처리: 서버가 결과를 다시 계산 → 캐시 조회 → 없으면 Gemini 호출 → 저장 → 응답."""
+"""POST /explain 처리.
+
+- type=route·meeting: 서버가 결과를 다시 계산 → 캐시 조회 → 없으면 Gemini 호출 → 저장 → 응답.
+- type=facilities (AI 시설 안내, 2026-12-02): 서버가 카카오로 주변 시설을 다시 찾음 → Gemini 호출 → 응답.
+  저장(캐시)하지 않는다. 가게 이름이 들어가고, 카카오 응답은 저장하지 않기로 했기 때문이다.
+"""
 
 import hashlib
 import json
@@ -8,11 +13,14 @@ import psycopg
 from pydantic import BaseModel, ValidationError
 
 from app.ai import client, prompts
+from app.api.common import check_station, station_ref
 from app.api.meeting import MeetingRequest, compute_meeting
 from app.api.routes import RouteRequest, compute_route
 from app.config import MissingSettingError
 from app.db.connection import connect
 from app.errors import AppError
+from app.places.nearby import nearby_facilities, walk_minutes
+from app.places.situations import DEFAULT_SITUATION, check_situation
 from app.routing.graph_builder import Network
 
 logger = logging.getLogger("subfit")
@@ -22,8 +30,26 @@ _HANDLERS = {
     "route": (RouteRequest, compute_route, prompts.route_prompt),        # POST /routes
     "meeting": (MeetingRequest, compute_meeting, prompts.meeting_prompt),  # POST /meeting-station
 }
-EXPLAIN_TYPES = tuple(_HANDLERS)  # route, meeting
+EXPLAIN_TYPES = (*_HANDLERS, "facilities")  # route, meeting, facilities (AI 시설 안내)
 EXPLAIN_LANGS = tuple(prompts.LANGUAGES)  # ko, en, ja, zh-Hans, zh-Hant, vi
+
+
+class FacilityGuideRequest(BaseModel):
+    """type=facilities의 request. 앱이 시설 목록을 같이 보내도 쓰지 않는다 (서버가 카카오를 다시 부른다)."""
+
+    station_id: str
+    situation: str = DEFAULT_SITUATION
+
+
+# 추천역 주변에서 그 상황에 맞는 시설을 하나도 못 찾았을 때. Gemini를 부르지 않고 이 문장으로 답한다.
+NO_FACILITIES = {
+    "ko": "이 역 주변에서 이 모임 상황에 맞는 시설을 찾지 못했습니다.",
+    "en": "No places for this kind of meeting were found near this station.",
+    "ja": "この駅の周辺では、この集まりに合う施設が見つかりませんでした。",
+    "zh-Hans": "在这个车站附近没有找到适合这次聚会的设施。",
+    "zh-Hant": "在這個車站附近沒有找到適合這次聚會的設施。",
+    "vi": "Không tìm thấy địa điểm phù hợp với buổi gặp này ở gần ga.",
+}
 
 
 def explain(network: Network, type_: str, request: dict, lang: str) -> dict:
@@ -33,6 +59,8 @@ def explain(network: Network, type_: str, request: dict, lang: str) -> dict:
     if lang not in EXPLAIN_LANGS:
         raise AppError(400, "VALIDATION_ERROR", f"지원하지 않는 설명 언어입니다: {lang}",
                        {"field": "lang", "supported": list(EXPLAIN_LANGS)})
+    if type_ == "facilities":
+        return explain_facilities(network, request, lang)
     request_model, compute, make_prompt = _HANDLERS[type_]
 
     body = _parse_request(request_model, request)
@@ -53,6 +81,31 @@ def explain(network: Network, type_: str, request: dict, lang: str) -> dict:
         raise AppError(503, "AI_UNAVAILABLE", "지금은 AI 설명을 만들 수 없습니다") from e
 
     save_cached(key, lang, type_, text)
+    return {"explanation": text, "cached": False}
+
+
+def explain_facilities(network: Network, request: dict, lang: str) -> dict:
+    """AI 시설 안내: 추천역 주변 시설(카카오)을 고른 모임 상황에 맞춰 사용자 언어로 설명한다.
+
+    캐시를 읽지도 쓰지도 않는다 → cached는 항상 False. 주변 시설용 Gemini 키(GEMINI_FACILITY_API_KEY)를 쓴다.
+    카카오 실패 → 503 PLACES_UNAVAILABLE, Gemini 실패·키 없음 → 503 AI_UNAVAILABLE.
+    """
+    body = _parse_request(FacilityGuideRequest, request)
+    check_situation(body.situation, field="request.situation")
+    check_station(network, body.station_id)  # 없는 역 → 400 STATION_NOT_FOUND
+    items = nearby_facilities(network, body.station_id, body.situation)
+    if not items:
+        return {"explanation": NO_FACILITIES[lang], "cached": False}  # 목록이 비면 Gemini를 부르지 않는다
+
+    # 역 이름은 경로·모임역 설명과 같이 ko면 한국어, 아니면 영어
+    station = station_ref(network, body.station_id, "ko" if lang == "ko" else "en")["name"]
+    places = [{**item, "walk_minutes": walk_minutes(item["distance_m"])} for item in items]
+    system_prompt, user_prompt = prompts.facility_guide_prompt(station, body.situation, places, lang)
+    try:
+        text = client.generate(system_prompt, user_prompt, facility_key=True)
+    except (MissingSettingError, client.AIUnavailableError) as e:
+        logger.warning("AI 시설 안내 실패: %s", e)  # 원인(키 없음, 시간 초과 등)은 서버 로그에만 남긴다
+        raise AppError(503, "AI_UNAVAILABLE", "지금은 AI 시설 안내를 만들 수 없습니다") from e
     return {"explanation": text, "cached": False}
 
 

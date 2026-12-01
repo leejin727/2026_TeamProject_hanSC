@@ -1,11 +1,14 @@
-"""Gemini에 보내는 프롬프트. 경로 설명(type=route), 모임역 설명(type=meeting), 주변 시설 예시.
+"""Gemini에 보내는 프롬프트. 경로 설명(type=route), 모임역 설명(type=meeting), AI 시설 안내(type=facilities),
+예전 주변 시설 예시(미리 만들기 스크립트만 씀).
 
 설계 원칙(AGENTS.md): 계산은 알고리즘, 설명은 AI.
-경로·모임역 설명에는 서버가 계산한 값만 넘기고, 데이터에 없는 사실은 말하지 못하게 한다.
-주변 시설만 예외로, 역 이름을 바탕으로 AI가 예시를 만든다 (맨 아래).
+경로·모임역 설명에는 서버가 계산한 값만 넘기고, 데이터에 없는 사실은 말하지 못하게 한다. 주변 시설도 말하지 않는다.
+AI 시설 안내에는 카카오에서 찾은 실제 장소 목록만 넘기고, 목록에 없는 내용은 쓰지 못하게 한다 (2026-12-02).
 """
 
 import json
+
+from app.places.situations import KINDS, SITUATION_NAMES
 
 # 설명 언어 코드 → 프롬프트에 쓸 언어 이름
 LANGUAGES = {
@@ -118,12 +121,61 @@ def meeting_prompt(result: dict, lang: str) -> tuple[str, str]:
     return _system(_MEETING_SYSTEM, lang), _user("모임역 추천 결과", lang, data)
 
 
-# ----- 주변 시설 (AI 예시) -----
-# 위의 경로·모임역 설명과 달리, 여기서는 데이터에 없는 내용을 AI가 "만든다".
-# 노선도가 가상이라 실제 시설 데이터가 없어서, 역 이름만 빌려 예시를 만들기로 했다 (ASSUMPTIONS.md 팀 결정 2026-11-18).
-# 주변 시설은 AI가 만든 예시다. 앱 화면에는 이 사실을 표시하지 않고, API의 ai_generated 값으로만 구분한다 (2026-11-25 이진 결정).
+# ----- AI 시설 안내 (POST /explain의 type=facilities, 2026-12-02) -----
+# 카카오 로컬 API로 찾은 추천역 주변 실제 장소를, 고른 모임 상황에 맞춰 사용자 언어로 안내한다.
+# 목록에 없는 내용(메뉴, 가격, 영업시간, 평점, 후기)은 쓰지 못하게 한다. 가게 이름은 한국어 그대로 둔다
+# (앱도 한국어 이름을 보여 주고, 한국어가 아닌 화면에서는 로마자를 괄호로 붙인다).
+
+_FACILITY_GUIDE_SYSTEM = """너는 외국인 여행자를 위한 지하철 앱에서 모임 장소 주변 시설 안내를 쓴다.
+서버가 카카오맵에서 찾은 추천역 주변의 실제 장소 목록(JSON)을 받아, 모임 상황에 맞춰 가까운 곳을 알려 준다.
+규칙:
+- 가게 이름을 빼고는 반드시 {language}로만 쓴다.
+- 2~4문장으로 쓴다.
+- 먼저 어떤 모임 상황에 맞춘 추천인지 말하고, 종류별로 어떤 곳이 역에서 얼마나 가까운지 알려 준다.
+- 가게 이름은 데이터의 name에 적힌 한국어 그대로 쓴다.{name_rule}
+- 거리와 도보 시간은 데이터의 숫자(distance_m, walk_minutes)를 그대로 쓰고, 새로 계산하거나 지어내지 않는다.
+- 주어진 목록에 없는 내용(메뉴, 가격, 영업시간, 평점, 후기, 분위기 등)은 쓰지 않는다. 광고 문구도 쓰지 않는다.
+- 역 이름은 데이터에 적힌 그대로 쓴다. 목록에 없는 장소, 실제 서울 지하철 노선은 말하지 않는다.
+"""
+
+_FACILITY_NAME_RULE = (" {language}에서 통하는 이름이나 읽는 법(데이터의 name_romanized 등)을 괄호로 붙여도 된다"
+                       " (예: 스타벅스 (Starbucks)).")
+
+
+def facility_guide_prompt(station: str, situation: str, places: list[dict], lang: str) -> tuple[str, str]:
+    """추천역 주변 시설 목록으로 AI 시설 안내 프롬프트를 만든다.
+
+    places: GET /stations/{id}/facilities의 facilities 모양 + walk_minutes(도보 분, 서버가 계산).
+    station: 역 이름 (ko면 한국어, 아니면 영어 — 경로·모임역 설명과 같다).
+    """
+    name_ko, name_en = SITUATION_NAMES[situation]
+    data = {
+        "station": station,
+        "situation": {"id": situation, "name_ko": name_ko, "name_en": name_en},
+        "facilities": [
+            {
+                "kind": KINDS[p["category"]].name_en,
+                "kind_ko": KINDS[p["category"]].name_ko,
+                "name": p["name"],
+                # 한국어가 아니면 읽는 법을 같이 준다 (앱 화면의 괄호 표기와 같은 값)
+                **({"name_romanized": p["name_romanized"]} if lang != "ko" and p.get("name_romanized") else {}),
+                "distance_m": p["distance_m"],
+                "walk_minutes": p["walk_minutes"],
+            }
+            for p in places
+        ],
+    }
+    language = LANGUAGES[lang]
+    name_rule = "" if lang == "ko" else _FACILITY_NAME_RULE.format(language=language)
+    system = _FACILITY_GUIDE_SYSTEM.format(language=language, name_rule=name_rule)
+    return system, _user("주변 시설 데이터", lang, data)
+
+
+# ----- 예전 주변 시설 (AI 예시). 2026-12-02부터 API는 쓰지 않고, 미리 만들기 스크립트만 쓴다 -----
+# 위의 설명들과 달리, 여기서는 데이터에 없는 내용을 AI가 "만든다".
+# 노선도가 가상이라 실제 시설 데이터가 없어서, 역 이름만 빌려 예시를 만들기로 했었다 (ASSUMPTIONS.md 팀 결정 2026-11-18).
 # 한국어 목록을 먼저 만들고(facilities_prompt), 다른 언어는 그 목록을 번역한다(facilities_translate_prompt).
-# 그래서 언어가 달라도 같은 가게다 (2026-11-25).
+# 그래서 언어가 달라도 같은 가게였다 (2026-11-25).
 
 FACILITY_CATEGORIES = ("cafe", "restaurant", "convenience_store", "pharmacy", "restroom")
 
