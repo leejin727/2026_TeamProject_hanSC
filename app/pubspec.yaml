@@ -39,6 +39,9 @@ dependencies:
   shared_preferences: ^2.5.6
   # 챗봇에 말로 묻기: 휴대폰의 음성 인식으로 말을 글자로 바꾼다 (Flutter에는 기본 기능이 없다).
   speech_to_text: ^7.5.0
+  # 주변 시설 줄을 누르면 카카오맵 장소 페이지를 브라우저(또는 카카오맵 앱)로 연다 (2026-12-02).
+  # Flutter 팀이 만든 공식 패키지. 앱 혼자서는 다른 앱(브라우저)을 열 수 없다.
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:
