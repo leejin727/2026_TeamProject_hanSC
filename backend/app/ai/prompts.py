@@ -138,8 +138,16 @@ _FACILITY_GUIDE_SYSTEM = """너는 외국인 여행자를 위한 지하철 앱�
 - 역 이름은 데이터에 적힌 그대로 쓴다. 목록에 없는 장소, 실제 서울 지하철 노선은 말하지 않는다.
 """
 
-_FACILITY_NAME_RULE = (" {language}에서 통하는 이름이나 읽는 법(데이터의 name_romanized 등)을 괄호로 붙여도 된다"
-                       " (예: 스타벅스 (Starbucks)).")
+_FACILITY_NAME_RULE = (" {language}에서 통하는 이름이나 읽는 법(데이터의 name_romanized·name_katakana 등)을"
+                       " 괄호로 붙여도 된다 (예: 스타벅스 (Starbucks)).")
+
+
+def _reading(place: dict, lang: str) -> dict:
+    """가게 이름의 읽는 법 한 칸. 한국어는 없음, 일본어는 가타카나, 그 밖은 로마자 (한글이 없는 이름은 없음)."""
+    if lang == "ko":
+        return {}
+    field = "name_katakana" if lang == "ja" else "name_romanized"
+    return {field: place[field]} if place.get(field) else {}
 
 
 def facility_guide_prompt(station: str, situation: str, places: list[dict], lang: str) -> tuple[str, str]:
@@ -157,8 +165,8 @@ def facility_guide_prompt(station: str, situation: str, places: list[dict], lang
                 "kind": KINDS[p["category"]].name_en,
                 "kind_ko": KINDS[p["category"]].name_ko,
                 "name": p["name"],
-                # 한국어가 아니면 읽는 법을 같이 준다 (앱 화면의 괄호 표기와 같은 값)
-                **({"name_romanized": p["name_romanized"]} if lang != "ko" and p.get("name_romanized") else {}),
+                # 한국어가 아니면 읽는 법을 같이 준다 (앱 화면의 괄호 표기와 같은 값: 일본어는 가타카나, 그 밖은 로마자)
+                **_reading(p, lang),
                 "distance_m": p["distance_m"],
                 "walk_minutes": p["walk_minutes"],
             }

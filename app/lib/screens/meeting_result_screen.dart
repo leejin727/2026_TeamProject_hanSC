@@ -906,14 +906,17 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     });
   }
 
-  /// 가게 이름. 한국어가 아닌 화면에서는 로마자 읽는 법을 괄호로 붙인다:
-  /// "먹골숯불갈비 (Meokgolsutbulgalbi)". 한글이 없는 이름(로마자 없음)은 그대로.
+  /// 가게 이름. 한국어가 아닌 화면에서는 읽는 법을 괄호로 붙인다:
+  /// 일본어는 가타카나 "먹골숯불갈비 (モッコルスップルガルビ)", 그 밖은 로마자 "먹골숯불갈비 (Meokgolsutbulgalbi)".
+  /// 한글이 없는 이름(읽는 법 없음)은 그대로. 가타카나가 없는 예전 서버면 일본어도 로마자.
   String _facilityName(Facility item) {
-    final romanized = item.nameRomanized;
-    if (_explainLang == 'ko' || romanized == null || romanized.isEmpty) {
-      return item.name;
-    }
-    return '${item.name} ($romanized)';
+    if (_explainLang == 'ko') return item.name;
+    final katakana = _explainLang == 'ja' ? item.nameKatakana : null;
+    final reading = (katakana != null && katakana.isNotEmpty)
+        ? katakana
+        : item.nameRomanized;
+    if (reading == null || reading.isEmpty) return item.name;
+    return '${item.name} ($reading)';
   }
 
   /// 거리 한 줄: "120 m · 도보 2분". 예전 서버(거리 값 없음)는 받은 detail 글자 그대로.

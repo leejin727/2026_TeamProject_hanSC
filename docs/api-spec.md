@@ -306,9 +306,9 @@ GET /stations/701/facilities?lang=en&situation=family_event
   "station": {"id": "701", "name": "Meokgol"},
   "situation": "family_event",
   "facilities": [
-    {"category": "florist", "name": "가나 꽃집", "name_romanized": "Gana Kkotjip", "distance_m": 150, "detail": "150 m", "place_url": "https://place.map.kakao.com/..."},
-    {"category": "bank", "name": "가상은행 먹골지점", "name_romanized": "Gasangeunhaeng Meokgoljijeom", "distance_m": 330, "detail": "330 m", "place_url": "https://place.map.kakao.com/..."},
-    {"category": "cafe", "name": "Test Coffee", "name_romanized": null, "distance_m": 20, "detail": "20 m", "place_url": "https://place.map.kakao.com/..."}
+    {"category": "florist", "name": "가나 꽃집", "name_romanized": "Gana Kkotjip", "name_katakana": "カナ コッチプ", "distance_m": 150, "detail": "150 m", "place_url": "https://place.map.kakao.com/..."},
+    {"category": "bank", "name": "가상은행 먹골지점", "name_romanized": "Gasangeunhaeng Meokgoljijeom", "name_katakana": "カサンウンヘン モッコルジジョム", "distance_m": 330, "detail": "330 m", "place_url": "https://place.map.kakao.com/..."},
+    {"category": "cafe", "name": "Test Coffee", "name_romanized": null, "name_katakana": null, "distance_m": 20, "detail": "20 m", "place_url": "https://place.map.kakao.com/..."}
   ],
   "source": "kakao",
   "ai_generated": false,
@@ -323,7 +323,8 @@ GET /stations/701/facilities?lang=en&situation=family_event
 | `facilities` | 상황 표의 종류 순서, 종류 안에서는 가까운 순서. 종류마다 최대 2곳 (최대 8줄). 반경 800m 안에 없는 종류는 빠진다. 역 위치를 못 찾으면 `[]` (오류 아님). 앱은 이 순서 그대로 보여 준다 |
 | `facilities[].category` | 시설 종류 20개 중 하나: `cafe`, `restaurant`, `convenience_store`, `pharmacy`, `bank`, `parking`, `mart`, `hospital`, `public_office`, `attraction`, `florist`, `bakery`, `bar`, `karaoke`, `study_cafe`, `print_shop`, `cinema`, `shopping`, `currency_exchange`, `luggage_storage`. 앱은 이 값으로 아이콘·종류 이름을 정한다 |
 | `facilities[].name` | 가게 이름. 카카오의 한국어 이름 그대로 |
-| `facilities[].name_romanized` | 이름의 로마자 표기 (국어의 로마자 표기법, 서버의 코드 규칙). 한글이 없으면 `null`. 앱은 한국어가 아닌 화면에서 "이름 (로마자)"로 보여 준다 |
+| `facilities[].name_romanized` | 이름의 로마자 표기 (국어의 로마자 표기법, 서버의 코드 규칙). 한글이 없으면 `null`. 앱은 한국어·일본어가 아닌 화면에서 "이름 (로마자)"로 보여 준다 |
+| `facilities[].name_katakana` | 이름의 가타카나 읽는 법 (서버의 코드 규칙, ASSUMPTIONS.md "주변 시설"). 한글이 없으면 `null`. 앱은 일본어 화면에서 "이름 (가타카나)"로 보여 준다 |
 | `facilities[].distance_m` | 역(이름이 같은 실제 역)에서의 거리, 미터 |
 | `facilities[].detail` | `"150 m"` 모양의 글자. 예전 앱이 보여 주던 값이라 남겨 둔다 |
 | `facilities[].place_url` | 카카오맵 장소 페이지 주소 |

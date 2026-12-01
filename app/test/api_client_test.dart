@@ -324,6 +324,7 @@ void main() {
               'category': 'florist',
               'name': '가나 꽃집',
               'name_romanized': 'Gana Kkotjip',
+              'name_katakana': 'カナ コッチプ',
               'distance_m': 150,
               'detail': '150 m',
               'place_url': 'https://place.map.kakao.com/f1',
@@ -356,6 +357,7 @@ void main() {
     final florist = nearby.items.first;
     expect(florist.name, '가나 꽃집');
     expect(florist.nameRomanized, 'Gana Kkotjip');
+    expect(florist.nameKatakana, 'カナ コッチプ');
     expect(florist.distanceM, 150);
     expect(florist.placeUrl, 'https://place.map.kakao.com/f1');
     expect(nearby.items.last.nameRomanized, isNull);
@@ -388,6 +390,7 @@ void main() {
     );
     expect(item.distanceM, isNull);
     expect(item.nameRomanized, isNull);
+    expect(item.nameKatakana, isNull);
   });
 
   test('AI 시설 안내는 역과 상황만 보낸다 (시설 목록은 서버가 다시 찾는다)', () async {

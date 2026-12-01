@@ -116,8 +116,11 @@ def _inserts_n(run: str, i: int) -> bool:
     return run[i + 1] == "약" and after == "국"
 
 
-def _romanize_run(run: str) -> str:
-    """띄어쓰기 없이 붙어 있는 한글 음절들을 옮긴다."""
+def pronounce(run: str) -> list[tuple[str, str, str]]:
+    """붙어 있는 한글 음절들 → 음절마다 (첫소리, 모음, 받침)의 로마자. 위의 소리 바뀜을 적용한 뒤의 값이다.
+
+    예: "종로" → [("j", "o", "ng"), ("n", "o", "")]. 가타카나 읽는 법(katakana.py)도 이 값을 쓴다.
+    """
     parts = [_split(ch) for ch in run]
     initials = [_INITIAL[cho] for cho, _, _ in parts]
     finals = [_FINAL[jong] for _, _, jong in parts]
@@ -126,7 +129,12 @@ def _romanize_run(run: str) -> str:
         if _inserts_n(run, i):
             cho = "ㄴ"
         finals[i], initials[i + 1] = _meet(parts[i][2], cho, jung)
-    return "".join(initials[i] + _VOWEL[parts[i][1]] + finals[i] for i in range(len(parts)))
+    return [(initials[i], _VOWEL[parts[i][1]], finals[i]) for i in range(len(parts))]
+
+
+def _romanize_run(run: str) -> str:
+    """띄어쓰기 없이 붙어 있는 한글 음절들을 옮긴다."""
+    return "".join(initial + vowel + final for initial, vowel, final in pronounce(run))
 
 
 def romanize(name: str) -> str | None:

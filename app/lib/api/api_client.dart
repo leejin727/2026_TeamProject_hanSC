@@ -214,6 +214,7 @@ class Facility {
     required this.name,
     this.detail = '',
     this.nameRomanized,
+    this.nameKatakana,
     this.distanceM,
     this.placeUrl,
   });
@@ -223,6 +224,7 @@ class Facility {
     name: json['name'] as String,
     detail: json['detail'] as String? ?? '',
     nameRomanized: json['name_romanized'] as String?,
+    nameKatakana: json['name_katakana'] as String?,
     distanceM: (json['distance_m'] as num?)?.toInt(),
     placeUrl: json['place_url'] as String?,
   );
@@ -238,6 +240,9 @@ class Facility {
 
   /// 가게 이름의 로마자 표기 (서버가 국어의 로마자 표기법으로 만듦). 한글이 없으면 null
   final String? nameRomanized;
+
+  /// 가게 이름의 가타카나 읽는 법 (일본어 화면용, 서버가 코드 규칙으로 만듦). 한글이 없으면 null
+  final String? nameKatakana;
 
   /// 역에서 떨어진 거리(미터). 예전 서버는 null
   final int? distanceM;

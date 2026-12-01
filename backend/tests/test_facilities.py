@@ -144,12 +144,14 @@ def test_default_situation_answers_four_kinds_in_order(client, monkeypatch):
         "category": "cafe",
         "name": "가나다 커피",
         "name_romanized": "Ganada Keopi",
+        "name_katakana": "カナダ コピ",  # 일본어 화면용 읽는 법
         "distance_m": 120,
         "detail": "120 m",  # 예전 앱이 보여 주는 글자
         "place_url": "https://place.map.kakao.com/c1",
     }
     assert body["facilities"][4]["name_romanized"] == "Mouipyeonuijeom Meokgollyeokjeom"
     assert body["facilities"][6]["name_romanized"] is None  # 한글이 없으면 null
+    assert body["facilities"][6]["name_katakana"] is None
     # 역 찾기 1번 + 종류 4번
     station_kind, station_params = fake.calls[0]
     assert station_kind == "keyword"

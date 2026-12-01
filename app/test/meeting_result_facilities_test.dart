@@ -29,6 +29,7 @@ const _kakaoFacilities = [
     'category': 'florist',
     'name': '가나 꽃집',
     'name_romanized': 'Gana Kkotjip',
+    'name_katakana': 'カナ コッチプ',
     'distance_m': 150,
     'detail': '150 m',
     'place_url': 'https://place.map.kakao.com/f1',
@@ -37,6 +38,7 @@ const _kakaoFacilities = [
     'category': 'bank',
     'name': '가상은행 먹골지점',
     'name_romanized': 'Gasangeunhaeng Meokgoljijeom',
+    'name_katakana': 'カサンウンヘン モッコルジジョム',
     'distance_m': 330,
     'detail': '330 m',
     'place_url': 'https://place.map.kakao.com/b1',
@@ -45,6 +47,7 @@ const _kakaoFacilities = [
     'category': 'cafe',
     'name': 'Test Coffee',
     'name_romanized': null, // 한글이 없는 이름
+    'name_katakana': null,
     'distance_m': 20,
     'detail': '20 m',
     'place_url': 'https://place.map.kakao.com/c1',
@@ -284,6 +287,17 @@ void main() {
       [for (final call in server.guideCalls) call['lang']],
       ['ko', 'en', 'ko'],
     );
+  });
+
+  testWidgets('일본어 화면에서는 로마자 대신 가타카나 읽는 법을 괄호로 붙인다', (tester) async {
+    await openResult(tester);
+    LanguageSettings.selected.value = AppLanguage.japanese;
+    await tester.pumpAndSettle();
+    expect(find.text('가나 꽃집 (カナ コッチプ)'), findsOneWidget);
+    expect(find.text('가상은행 먹골지점 (カサンウンヘン モッコルジジョム)'), findsOneWidget);
+    expect(find.text('Test Coffee'), findsOneWidget); // 한글이 없는 이름은 그대로
+    expect(find.textContaining('Gana Kkotjip'), findsNothing);
+    expect(find.text('花屋'), findsOneWidget); // 종류 이름은 일본어
   });
 
   testWidgets('예전 서버 모양(detail만)도 깨지지 않고, 출처와 AI 시설 안내는 보이지 않는다', (

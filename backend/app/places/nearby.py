@@ -14,6 +14,7 @@ from app.api.common import check_station, station_ref
 from app.config import MissingSettingError
 from app.errors import AppError
 from app.places import kakao
+from app.places.katakana import katakana
 from app.places.romanize import romanize
 from app.places.situations import KINDS, SITUATIONS, check_situation
 from app.routing.graph_builder import Network
@@ -142,6 +143,7 @@ def _facility(kind_id: str, name: str, doc: dict, x: str, y: str) -> dict:
         "category": kind_id,
         "name": name,  # 한국어 그대로
         "name_romanized": romanize(name),  # 한글이 없으면 None
+        "name_katakana": katakana(name),  # 일본어 화면용 읽는 법. 한글이 없으면 None
         "distance_m": distance,
         "detail": f"{distance} m",  # 예전 앱은 이 글자를 보여 준다
         "place_url": doc.get("place_url") or None,

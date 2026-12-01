@@ -81,6 +81,7 @@ def test_guide_explains_the_list_the_server_found(client, monkeypatch, gemini):
     assert '"id": "family_event"' in call["contents"] and "결혼식·돌잔치·가족행사" in call["contents"]
     assert '"name": "가나 꽃집"' in call["contents"]  # 가게 이름은 한국어 그대로
     assert '"name_romanized": "Gana Kkotjip"' in call["contents"]  # 읽는 법도 같이
+    assert "name_katakana" not in call["contents"]  # 가타카나는 일본어에만
     assert '"distance_m": 150' in call["contents"]
     assert '"walk_minutes": 3' in call["contents"]  # 150m ÷ 67m = 2.2 → 올림 3분
     assert '"kind": "florist"' in call["contents"] and '"kind_ko": "꽃집"' in call["contents"]
@@ -98,6 +99,15 @@ def test_korean_guide_uses_korean_station_name_without_romanized(client, monkeyp
     assert '"station": "먹골"' in call["contents"]
     assert "name_romanized" not in call["contents"]
     assert "한국어" in call["system"] and "괄호" not in call["system"]
+
+
+def test_japanese_guide_gets_katakana_reading(client, monkeypatch, gemini):
+    use_kakao(monkeypatch)
+    guide(client, lang="ja")
+    call = gemini.calls[0]
+    assert '"name_katakana": "カナ コッチプ"' in call["contents"]  # 일본어는 로마자 대신 가타카나
+    assert "name_romanized" not in call["contents"]
+    assert "日本語" in call["system"]
 
 
 def test_situation_defaults_to_default(client, monkeypatch, gemini):
