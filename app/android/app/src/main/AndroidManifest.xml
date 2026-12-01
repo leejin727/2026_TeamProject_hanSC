@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 서버(Railway)에 연결하려면 필요하다. 예전에는 debug·profile에만 있어서 release APK가 서버에 붙지 못했다. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 챗봇에 말로 묻기(음성 인식)에 필요하다. 마이크 버튼을 처음 누를 때 휴대폰이 허용할지 묻는다. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="SubFit"
         android:name="${applicationName}"
@@ -42,6 +44,10 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- 휴대폰의 음성 인식 서비스를 찾을 수 있게 한다 (Android 11 이상, speech_to_text 패키지). -->
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
         </intent>
     </queries>
 </manifest>

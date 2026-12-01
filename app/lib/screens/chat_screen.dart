@@ -2,10 +2,16 @@
 //
 // 대화는 이 화면 안에만 있다. 화면을 닫거나 '새 대화'를 누르면 사라지고,
 // 휴대폰에도 서버에도 저장하지 않는다 (data/extra/ASSUMPTIONS.md "챗봇").
+//
+// 말로도 물을 수 있다: 마이크 버튼을 누르고 말하면 휴대폰의 음성 인식이 글자로 바꿔
+// 입력창에 넣는다. 보내는 것은 사용자가 직접 한다 (잘못 알아들은 글자를 고칠 수 있게).
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
 import '../data/subway_map_data.dart';
+import '../voice/voice_input.dart';
 import '../widgets/language_selector.dart';
 import 'route_result_screen.dart';
 
@@ -14,6 +20,9 @@ const _textColor = Color(0xFF293F64);
 const _muted = Color(0xFF8392AA);
 const _lightBackground = Color(0xFFF0F5F8);
 const _border = Color(0xFFD2DAE6);
+
+/// 듣는 중인 마이크 버튼의 색
+const _listeningRed = Color(0xFFD64545);
 
 /// 서버가 받는 가장 긴 메시지 (api-spec.md 4-2장)
 const _maxMessageLength = 300;
@@ -38,6 +47,12 @@ class _Labels {
     required this.networkError,
     required this.unavailable,
     required this.unknownError,
+    required this.speak,
+    required this.stopListening,
+    required this.listening,
+    required this.voiceDenied,
+    required this.voiceUnavailable,
+    required this.voiceUnheard,
   });
 
   /// 언어 코드가 'ko'면 한국어, 아니면 영어 (경로 결과 화면이 역 이름 언어를 고르는 규칙과 같다).
@@ -59,6 +74,14 @@ class _Labels {
   final String unavailable;
   final String unknownError;
 
+  /// 말로 입력: 마이크 버튼 설명, 듣는 동안의 입력창 안내, 듣지 못했을 때의 안내
+  final String speak;
+  final String stopListening;
+  final String listening;
+  final String voiceDenied;
+  final String voiceUnavailable;
+  final String voiceUnheard;
+
   static const _korean = _Labels(
     title: '챗봇',
     back: '뒤로가기',
@@ -74,6 +97,12 @@ class _Labels {
     networkError: '서버에 연결할 수 없습니다.\n서버가 켜져 있는지 확인해 주세요.',
     unavailable: '지금은 챗봇을 쓸 수 없습니다.\n잠시 후 다시 시도해 주세요.',
     unknownError: '답을 받지 못했습니다.\n잠시 후 다시 시도해 주세요.',
+    speak: '말로 입력',
+    stopListening: '듣기 멈추기',
+    listening: '듣고 있어요…',
+    voiceDenied: '마이크 권한이 필요합니다. 휴대폰 설정에서 허용해 주세요.',
+    voiceUnavailable: '이 기기에서는 음성 인식을 쓸 수 없습니다.',
+    voiceUnheard: '잘 듣지 못했어요. 다시 말해 주세요.',
   );
 
   static const _english = _Labels(
@@ -99,8 +128,19 @@ class _Labels {
     unavailable:
         'The chatbot is not available right now.\nPlease try again later.',
     unknownError: "Couldn't get an answer.\nPlease try again later.",
+    speak: 'Speak',
+    stopListening: 'Stop listening',
+    listening: 'Listening…',
+    voiceDenied:
+        'Microphone permission is needed. '
+        'Please allow it in your phone settings.',
+    voiceUnavailable: "Voice input isn't available on this device.",
+    voiceUnheard: "Couldn't hear you. Please try again.",
   );
 }
+
+/// 입력창 위에 보여 주는 음성 입력 안내의 종류.
+enum _VoiceNotice { denied, unavailable, unheard }
 
 /// 대화의 한 줄: 내가 쓴 말, 챗봇의 답, 또는 답을 받지 못했다는 오류.
 class _Message {
@@ -125,10 +165,13 @@ Color _lineColor(int line) {
 }
 
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key, this.client});
+  const ChatScreen({super.key, this.client, this.voice});
 
   /// 테스트에서 가짜 서버를 넣을 때만 쓴다. 비우면 앱 전체가 함께 쓰는 [apiClient].
   final ApiClient? client;
+
+  /// 테스트에서 가짜 음성 인식을 넣을 때만 쓴다. 비우면 휴대폰의 음성 인식([voiceInput]).
+  final VoiceInput? voice;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -153,20 +196,116 @@ class _ChatScreenState extends State<ChatScreen> {
   /// '새 대화'를 누를 때마다 1씩 는다. 그 전에 보낸 말의 답이 뒤늦게 오면 버리려고 쓴다.
   int _session = 0;
 
+  /// 말로 입력: 듣는 중인지, 듣기를 시작하는 중인지 (시작하는 동안 권한 창이 떠 있을 수 있다).
+  bool _listening = false;
+  bool _voiceStarting = false;
+
+  /// 듣기를 시작하거나 멈출 때마다 1씩 는다. 지난 듣기의 결과가 뒤늦게 오면 버리려고 쓴다.
+  int _voiceRun = 0;
+
+  /// 입력창 위에 보여 주는 음성 입력 안내. 없으면 null.
+  _VoiceNotice? _voiceNotice;
+
   ApiClient get _client => widget.client ?? apiClient;
+
+  VoiceInput get _voice => widget.voice ?? voiceInput;
 
   String get _appLang => LanguageSettings.selected.value.code;
 
   @override
   void dispose() {
+    if (_listening || _voiceStarting) {
+      _voiceRun++;
+      unawaited(_voice.stop());
+    }
     _input.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
+  /// 마이크 버튼: 듣고 있으면 멈추고, 아니면 듣기 시작한다.
+  /// 알아들은 말은 입력창에 넣기만 하고 보내지 않는다.
+  Future<void> _toggleVoice() async {
+    if (_voiceStarting) return;
+    if (_listening) {
+      _stopVoice();
+      return;
+    }
+
+    final run = ++_voiceRun;
+    final written = _input.text.trim(); // 이미 써 둔 글이 있으면 그 뒤에 이어 붙인다
+    var heard = false;
+    var ended = false;
+    setState(() {
+      _voiceStarting = true;
+      _voiceNotice = null;
+    });
+
+    final started = await _voice.start(
+      // 챗봇이 한국어·영어만 알아들으므로 화면 글자와 같은 규칙으로 고른다
+      language: _appLang == 'ko' ? 'ko' : 'en',
+      onWords: (words) {
+        final spoken = words.trim();
+        if (!mounted || run != _voiceRun || spoken.isEmpty) return;
+        heard = true;
+        var text = written.isEmpty ? spoken : '$written $spoken';
+        // 입력창과 서버가 받는 길이까지만 넣는다 (_submit과 같은 방법으로 센다)
+        if (text.runes.length > _maxMessageLength) {
+          text = String.fromCharCodes(text.runes.take(_maxMessageLength));
+        }
+        _input.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      },
+      onEnd: (end) {
+        ended = true;
+        if (!mounted || run != _voiceRun) return;
+        setState(() {
+          _listening = false;
+          _voiceNotice = switch (end) {
+            VoiceEnd.unavailable => _VoiceNotice.unavailable,
+            VoiceEnd.failed => _VoiceNotice.unheard,
+            VoiceEnd.done => heard ? null : _VoiceNotice.unheard,
+          };
+        });
+      },
+    );
+
+    if (!mounted || run != _voiceRun) {
+      // 시작하는 사이에 화면을 닫았거나 말을 보냈다: 듣지 않는다.
+      if (started == VoiceStart.listening) unawaited(_voice.stop());
+      if (mounted) setState(() => _voiceStarting = false);
+      return;
+    }
+    setState(() {
+      _voiceStarting = false;
+      switch (started) {
+        case VoiceStart.listening:
+          _listening = !ended; // 시작하자마자 끝났을 수도 있다
+        case VoiceStart.denied:
+          _voiceNotice = _VoiceNotice.denied;
+        case VoiceStart.unavailable:
+          _voiceNotice = _VoiceNotice.unavailable;
+      }
+    });
+  }
+
+  /// 듣기를 멈춘다. 그때까지 받아 적은 글은 입력창에 그대로 둔다.
+  void _stopVoice() {
+    if (!_listening && !_voiceStarting) return;
+    _voiceRun++;
+    unawaited(_voice.stop());
+    setState(() => _listening = false);
+  }
+
   void _submit(String raw) {
     var message = raw.trim();
     if (message.isEmpty || _waiting) return;
+
+    // 듣는 중에 보내면 듣기를 멈춘다 (비운 입력창에 뒤늦게 글자가 들어오지 않게).
+    _stopVoice();
+    if (_voiceNotice != null) setState(() => _voiceNotice = null);
 
     // 서버는 글자(코드 포인트) 300개까지 받는다. 입력창의 글자 수 제한은 이모지 같은 글자를
     // 1개로 세어서 더 길어질 수 있으므로, 서버와 같은 방법으로 한 번 더 자른다.
@@ -222,7 +361,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _startOver() {
+    _stopVoice();
     setState(() {
+      _voiceNotice = null;
       _session++;
       _messages.clear();
       _context = null;
@@ -610,77 +751,159 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  String _voiceNoticeText(_VoiceNotice notice, _Labels labels) =>
+      switch (notice) {
+        _VoiceNotice.denied => labels.voiceDenied,
+        _VoiceNotice.unavailable => labels.voiceUnavailable,
+        _VoiceNotice.unheard => labels.voiceUnheard,
+      };
+
+  /// 입력창 위의 한 줄 안내: 말로 입력하지 못한 까닭.
+  Widget _buildVoiceNotice(String text) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+      child: Semantics(
+        liveRegion: true, // 화면 읽기 도구가 바로 읽어 준다
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 1, right: 6),
+              child: Icon(Icons.mic_off_outlined, color: _muted, size: 16),
+            ),
+            Expanded(
+              child: Text(
+                text,
+                style: const TextStyle(
+                  color: _muted,
+                  fontSize: 12,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 입력창 안 오른쪽의 마이크 버튼. 듣는 동안에는 빨간 멈춤 버튼으로 바뀐다.
+  Widget _buildVoiceButton(_Labels labels) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: IconButton(
+        onPressed: _voiceStarting ? null : _toggleVoice,
+        tooltip: _listening ? labels.stopListening : labels.speak,
+        style: IconButton.styleFrom(
+          backgroundColor: _listening ? _listeningRed : Colors.transparent,
+          foregroundColor: _listening ? Colors.white : _navy,
+          disabledForegroundColor: _muted,
+          minimumSize: const Size(40, 40),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: const CircleBorder(),
+        ),
+        icon: Icon(
+          _listening ? Icons.stop_rounded : Icons.mic_none_rounded,
+          size: 22,
+        ),
+      ),
+    );
+  }
+
   Widget _buildInput(_Labels labels) {
+    final notice = _voiceNotice;
+
     return Container(
       decoration: const BoxDecoration(
         color: Colors.white,
         border: Border(top: BorderSide(color: Color(0xFFF2F4F7))),
       ),
       padding: const EdgeInsets.fromLTRB(16, 10, 12, 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                border: Border.all(color: _border),
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: TextField(
-                controller: _input,
-                // 글이 길면 세 줄까지 늘어나지만, 줄바꿈 대신 '보내기'가 되게 한다
-                keyboardType: TextInputType.text,
-                textInputAction: TextInputAction.send,
-                minLines: 1,
-                maxLines: 3,
-                maxLength: _maxMessageLength,
-                onSubmitted: _submit,
-                // 보낸 뒤에도 키보드를 내리지 않는다 (이어서 쓸 수 있게)
-                onEditingComplete: () {},
-                cursorColor: _navy,
-                style: const TextStyle(color: _textColor, fontSize: 15),
-                decoration: InputDecoration(
-                  hintText: labels.hint,
-                  hintStyle: const TextStyle(
-                    color: _muted,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w400,
-                  ),
-                  counterText: '', // 글자 수(0/300)는 보여 주지 않는다
-                  isDense: true,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 13),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // 입력창이 비어 있거나 답을 기다리는 동안에는 보낼 수 없다
-          ValueListenableBuilder<TextEditingValue>(
-            valueListenable: _input,
-            builder: (context, value, child) {
-              final canSend = !_waiting && value.text.trim().isNotEmpty;
-
-              return IconButton(
-                onPressed: canSend ? () => _submit(_input.text) : null,
-                tooltip: labels.send,
-                style: IconButton.styleFrom(
-                  backgroundColor: _navy,
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: _lightBackground,
-                  disabledForegroundColor: _muted,
-                  minimumSize: const Size(46, 46),
-                  shape: const CircleBorder(),
-                ),
-                icon: const Icon(Icons.arrow_upward_rounded, size: 22),
-              );
-            },
-          ),
+          if (notice != null)
+            _buildVoiceNotice(_voiceNoticeText(notice, labels)),
+          _buildInputRow(labels),
         ],
       ),
+    );
+  }
+
+  Widget _buildInputRow(_Labels labels) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Container(
+            padding: const EdgeInsets.only(left: 16, right: 4),
+            decoration: BoxDecoration(
+              border: Border.all(color: _border),
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _input,
+                    // 글이 길면 세 줄까지 늘어나지만, 줄바꿈 대신 '보내기'가 되게 한다
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.send,
+                    minLines: 1,
+                    maxLines: 3,
+                    maxLength: _maxMessageLength,
+                    onSubmitted: _submit,
+                    // 보낸 뒤에도 키보드를 내리지 않는다 (이어서 쓸 수 있게)
+                    onEditingComplete: () {},
+                    cursorColor: _navy,
+                    style: const TextStyle(color: _textColor, fontSize: 15),
+                    decoration: InputDecoration(
+                      hintText: _listening ? labels.listening : labels.hint,
+                      hintStyle: const TextStyle(
+                        color: _muted,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w400,
+                      ),
+                      counterText: '', // 글자 수(0/300)는 보여 주지 않는다
+                      isDense: true,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                    ),
+                  ),
+                ),
+                _buildVoiceButton(labels),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        // 입력창이 비어 있거나 답을 기다리는 동안에는 보낼 수 없다
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _input,
+          builder: (context, value, child) {
+            final canSend = !_waiting && value.text.trim().isNotEmpty;
+
+            return IconButton(
+              onPressed: canSend ? () => _submit(_input.text) : null,
+              tooltip: labels.send,
+              style: IconButton.styleFrom(
+                backgroundColor: _navy,
+                foregroundColor: Colors.white,
+                disabledBackgroundColor: _lightBackground,
+                disabledForegroundColor: _muted,
+                minimumSize: const Size(46, 46),
+                shape: const CircleBorder(),
+              ),
+              icon: const Icon(Icons.arrow_upward_rounded, size: 22),
+            );
+          },
+        ),
+      ],
     );
   }
 }
