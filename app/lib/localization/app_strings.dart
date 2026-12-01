@@ -585,6 +585,20 @@ class AppStrings {
       '{meters}公尺 · 步行{minutes}分鐘',
       '{meters} m · {minutes} phút đi bộ',
     ],
+    '카카오맵에서 보기': [
+      'Open in Kakao Map',
+      'カカオマップで見る',
+      '在 Kakao 地图中查看',
+      '在 Kakao 地圖中查看',
+      'Xem trên Kakao Map',
+    ],
+    '카카오맵을 열 수 없습니다.': [
+      'Could not open Kakao Map.',
+      'カカオマップを開けませんでした。',
+      '无法打开 Kakao 地图。',
+      '無法開啟 Kakao 地圖。',
+      'Không thể mở Kakao Map.',
+    ],
     '장소 정보: 카카오맵': [
       'Place data: Kakao Map',
       '場所情報：カカオマップ',

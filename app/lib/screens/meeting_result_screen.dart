@@ -7,6 +7,7 @@ import '../api/api_client.dart';
 import '../data/favorite_meetings.dart';
 import '../data/meeting_situations.dart';
 import '../data/subway_map_data.dart';
+import '../links/open_link.dart';
 import '../localization/app_strings.dart';
 import '../widgets/language_selector.dart';
 import 'favorites_screen.dart';
@@ -1132,8 +1133,32 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
     });
   }
 
+  /// 시설 줄을 누르면 카카오맵 장소 페이지를 바깥 앱(브라우저·카카오맵)으로 연다.
+  Future<void> _openPlace(String url) async {
+    final uri = Uri.tryParse(url);
+    final opened = uri != null && await openExternalLink(uri);
+    if (!opened && mounted) _showMessage(_t('카카오맵을 열 수 없습니다.'));
+  }
+
   /// 시설 한 줄: 종류 아이콘, 종류 이름(앱 언어), 가게 이름, 거리·도보 시간.
+  /// 카카오맵 주소가 있으면(새 서버) 줄을 눌러 장소 페이지를 열 수 있다.
   Widget _buildFacilityRow(Facility item) {
+    final url = item.placeUrl;
+    final row = _buildFacilityRowContent(item, linked: url != null);
+    if (url == null) return row;
+
+    return Semantics(
+      button: true,
+      hint: _t('카카오맵에서 보기'),
+      child: InkWell(
+        onTap: () => _openPlace(url),
+        borderRadius: BorderRadius.circular(10),
+        child: row,
+      ),
+    );
+  }
+
+  Widget _buildFacilityRowContent(Facility item, {required bool linked}) {
     final distance = _facilityDistance(item);
 
     return Padding(
@@ -1183,6 +1208,11 @@ class _MeetingResultScreenState extends State<MeetingResultScreen> {
               ],
             ),
           ),
+          if (linked)
+            const Padding(
+              padding: EdgeInsets.only(left: 8, top: 10),
+              child: Icon(Icons.open_in_new, color: _muted, size: 16),
+            ),
         ],
       ),
     );

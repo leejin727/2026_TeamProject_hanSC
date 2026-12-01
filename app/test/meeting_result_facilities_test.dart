@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:subway_app/api/api_client.dart';
+import 'package:subway_app/links/open_link.dart';
 import 'package:subway_app/screens/meeting_input_screen.dart';
 import 'package:subway_app/screens/meeting_result_screen.dart';
 import 'package:subway_app/widgets/language_selector.dart';
@@ -301,6 +302,32 @@ void main() {
     expect(find.text('장소 정보: 카카오맵'), findsNothing);
     expect(find.text('AI 시설 안내'), findsNothing);
     expect(server.guideCalls, isEmpty); // 예전 서버는 AI 시설 안내를 모른다
+    expect(find.byIcon(Icons.open_in_new), findsNothing); // 장소 주소가 없으니 누를 수 없다
+  });
+
+  testWidgets('시설 줄을 누르면 카카오맵 장소 페이지를 열고, 못 열면 안내한다', (tester) async {
+    final opened = <Uri>[];
+    var canOpen = true;
+    final original = openExternalLink;
+    openExternalLink = (uri) async {
+      opened.add(uri);
+      return canOpen;
+    };
+    addTearDown(() => openExternalLink = original);
+
+    await openResult(tester);
+    expect(find.byIcon(Icons.open_in_new), findsNWidgets(3)); // 줄마다 바깥 열기 표시
+    final row = find.text('가나 꽃집');
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(opened, [Uri.parse('https://place.map.kakao.com/f1')]);
+    expect(find.text('카카오맵을 열 수 없습니다.'), findsNothing);
+
+    canOpen = false;
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.text('카카오맵을 열 수 없습니다.'), findsOneWidget);
   });
 
   testWidgets('시설이 하나도 없으면 정보 없음 문구를 보여 주고 AI 시설 안내는 부르지 않는다', (tester) async {
