@@ -1,6 +1,6 @@
 # SubFit 서버 API 명세 (초안)
 
-> 작성 2026-11-04 · 구현됨: `GET /stations`, `POST /routes` (2026-11-11), `POST /explain`의 `type: "route"` (2026-11-16), `POST /meeting-station` (2026-11-17), `POST /explain`의 `type: "meeting"` (2026-11-17), `GET /stations/{station_id}/facilities` (2026-11-18), `POST /chat` (2026-11-23). 이 문서를 보고 앱에서 가짜 데이터(mock)를 만들 수 있게 하는 것이 목표.
+> 작성 2026-11-04 · 구현됨: `GET /stations`, `POST /routes` (2026-11-11), `POST /explain`의 `type: "route"` (2026-11-16), `POST /meeting-station` (2026-11-17), `POST /explain`의 `type: "meeting"` (2026-11-17), `GET /stations/{station_id}/facilities` (2026-11-18, 2026-12-02 카카오 실제 장소·모임 상황으로 바뀜), `POST /chat` (2026-11-23), `POST /explain`의 `type: "facilities"` (2026-12-02). 이 문서를 보고 앱에서 가짜 데이터(mock)를 만들 수 있게 하는 것이 목표.
 > 데이터 규칙은 `data/extra/ASSUMPTIONS.md`가 우선이다. **(가안)** 표시는 팀 결정 전 임시 값이며, 끝의 [논의 필요](#7-논의-필요)에서 확정한다.
 > 예시 값은 모두 실제 데이터(`stations.xlsx` + `data/extra/*.csv`)로 계산한 값이다.
 
@@ -11,8 +11,8 @@
 | `GET /stations` | 역 목록 | – |
 | `POST /routes` | 경로 계산 (최단 시간 / 최소 환승) | 2초 이하 |
 | `POST /meeting-station` | 모임역 추천 (2~4명) | – |
-| `POST /explain` | 경로·모임역 결과를 AI가 문장으로 설명 | 12초 이하 (2026-11-18, 처음 5초) |
-| `GET /stations/{station_id}/facilities` | 역 주변 시설 (AI가 만든 예시, 4-1장) | 처음 12초 이하, 저장된 뒤 즉시 |
+| `POST /explain` | 경로·모임역 결과와 추천역 주변 시설(AI 시설 안내)을 AI가 문장으로 설명 | 12초 이하 (2026-11-18, 처음 5초) |
+| `GET /stations/{station_id}/facilities` | 역 주변 시설: 카카오 로컬 API로 찾은 실제 장소, 모임 상황별 (4-1장) | 저장하지 않고 매번 카카오를 부른다 (카카오 호출마다 3초 제한, 2026-12-02 확인 평균 0.3초) |
 | `POST /chat` | 챗봇: 글로 묻고 답하기 (4-2장). Gemini를 부르지 않는다 | 2초 이하 |
 
 경로 계산과 AI 설명은 일부러 나눠 두었다. 앱은 `/routes` 결과를 먼저 화면에 그리고, 설명은 `/explain`으로 따로 받는다. 그래서 AI가 실패해도 경로는 보인다.
@@ -219,7 +219,7 @@ GET /stations?lang=en
 
 ```jsonc
 {
-  "type": "route",          // "route" = /routes 요청, "meeting" = /meeting-station 요청
+  "type": "route",          // "route" = /routes 요청, "meeting" = /meeting-station 요청, "facilities" = AI 시설 안내 (아래)
   "request": {              // POST /routes에 보낸 요청 본문 그대로 (2장)
     "start_station_id": "101",
     "end_station_id": "207",
@@ -248,6 +248,21 @@ GET /stations?lang=en
 - `type: "meeting"`이면 `request`에 `/meeting-station` 요청 본문을 넣는다. `explanation`에는 추천 이유가 들어간다. 예: `{"type": "meeting", "request": {"start_station_ids": ["101", "416", "805"], "criteria": "time", "lang": "en"}, "lang": "en"}`
 - 모임역 설명에는 기준별 고르는 방법(ASSUMPTIONS.md), 참가자별 이동 시간·환승 횟수, 합계·최대 시간만 넘긴다. 다른 역과의 비교, 비용, 주변 시설은 넘기지 않는다. 출발역 순서가 다르면 다른 요청으로 보고 설명을 따로 저장한다.
 
+**AI 시설 안내 (`type: "facilities"`, 2026-12-02)**
+
+추천역 주변 시설(4-1장)을 고른 모임 상황에 맞춰 설명 언어로 안내한다.
+
+```json
+{"type": "facilities", "request": {"station_id": "701", "situation": "family_event"}, "lang": "en"}
+```
+
+- `request.situation`은 안 보내면 `default`. 시설 목록은 보내지 않는다 (보내도 쓰지 않는다). 서버가 카카오를 다시 불러 만든 목록만 Gemini에 준다.
+- `explanation`: 설명 언어로 2~4문장. 어떤 상황에 맞춘 추천인지, 종류별로 어떤 곳이 얼마나 가까운지(거리, 도보 1분 67m 올림). 가게 이름은 한국어 그대로 쓰고, 그 언어에서 통하는 이름이나 읽는 법을 괄호로 붙일 수 있다. 목록에 없는 메뉴·가격·영업시간·평점·후기와 광고 문구는 쓰지 않는다. 역 이름은 경로·모임역 설명과 같이 ko면 한국어, 그 밖에는 영어 이름이다.
+- **저장하지 않는다.** 캐시를 읽지도 쓰지도 않아서 `cached`는 항상 `false`다 (가게 이름이 들어가고, 카카오 응답은 저장하지 않기로 했으므로).
+- 주변 시설용 Gemini 키(`GEMINI_FACILITY_API_KEY`)를 쓴다 (설명용 키와 사용량을 나눔).
+- 목록이 비면(역 위치를 못 찾았거나 반경 안에 그 상황의 시설이 없음) Gemini를 부르지 않고 정해진 문장으로 답한다. 예: en "No places for this kind of meeting were found near this station."
+- 오류: `request.situation`이 틀림 → 400 `VALIDATION_ERROR` `{"field": "request.situation", "supported": [...]}`, `request.station_id` 없음 → 400 `VALIDATION_ERROR` `{"field": "request.station_id"}`, 없는 역 → 400 `STATION_NOT_FOUND`, 카카오 실패·카카오 키 없음 → 503 `PLACES_UNAVAILABLE`, Gemini 실패·시설용 키 없음 → 503 `AI_UNAVAILABLE`.
+
 서버 동작 (AGENTS.md 설계 원칙):
 - Gemini에는 서버가 다시 계산한 값(역 이름, 노선, 구간별·전체 시간, 환승 횟수)만 넘긴다. 출발·도착 시각, 비용, 방면은 넘기지 않는다 (방면은 앱이 `direction`으로 따로 보여 준다). 프롬프트에 "주어진 데이터 외의 정보(실제 서울 지하철 노선, 주변 시설 등)는 말하지 말 것"을 넣는다.
 - 같은 요청 + 같은 설명 언어의 설명은 `ai_explanations` 표에 저장해 두고 다시 쓴다 (`cached: true`). 저장 키는 `sha256(type + 요청 JSON + lang)`이고, `departure_time`은 키에서 뺀다 (출발 시각만 다른 같은 경로는 설명을 같이 쓴다).
@@ -258,39 +273,45 @@ GET /stations?lang=en
 
 | 상황 | 응답 |
 |---|---|
-| `type`이 `route`·`meeting`이 아님, `lang`이 위 6개가 아님 | 400 `VALIDATION_ERROR` `{"field": "type" 또는 "lang", "supported": [...]}` |
+| `type`이 `route`·`meeting`·`facilities`가 아님, `lang`이 위 6개가 아님 | 400 `VALIDATION_ERROR` `{"field": "type" 또는 "lang", "supported": [...]}` |
 | `request` 안의 값이 틀림 (예: `criteria: "fastest"`) | 400 `VALIDATION_ERROR` `{"field": "request.criteria"}` |
 | `request`의 역이 없음, `request.lang`이 ko·en이 아님, 모임역 인원 수가 틀림 | `/routes`·`/meeting-station`과 같음 (400 `STATION_NOT_FOUND`, 400 `UNSUPPORTED_LANGUAGE`, 400 `INVALID_PARTICIPANT_COUNT`) |
 | `type`, `request`, `lang` 중 빠진 값 | 422 `INVALID_REQUEST` |
 
 ---
 
-## 4-1. GET /stations/{station_id}/facilities — 주변 시설 (AI 예시)
+## 4-1. GET /stations/{station_id}/facilities — 주변 시설 (카카오 실제 장소, 모임 상황별)
 
-> 2026-11-18 추가. 가상 노선이라 실제 시설 데이터가 없어서, **실제 역 이름을 바탕으로 Gemini가 만든 예시**를 준다. 실제와 다를 수 있다 (ASSUMPTIONS.md "주변 시설"). 주변 시설은 AI가 만든 예시다. 앱 화면에는 이 사실을 표시하지 않고, API의 `ai_generated` 값으로만 구분한다 (2026-11-25 이진 결정).
-> 한국어 목록을 먼저 만들고 다른 언어는 그 목록을 번역하므로, 언어가 달라도 같은 가게다 (2026-11-25). 저장된 한국어 목록이 없는 역을 다른 언어로 처음 요청하면 한국어부터 만들어서 Gemini를 두 번 부른다.
+> 2026-12-02 변경 (교수님 피드백 반영, ASSUMPTIONS.md "주변 시설"). **카카오 로컬 API로 찾은 실제 장소**를 준다. 노선도는 가상이라 이름이 같은 실제 역의 주변이다. 모임 상황(`situation`)에 따라 보여 줄 시설 종류가 바뀐다 (추천역 계산은 그대로).
+> 카카오 응답은 저장하지 않는다 (DB, 파일, 로그, 서버 메모리 모두). 요청마다 카카오를 5번쯤 부른다 (역 위치 1번 + 종류 4번, 종류는 동시에, 호출마다 3초 제한).
+> 예전(2026-11-18 ~ 12-01)에는 Gemini가 만든 예시를 주었다. 이 API는 이제 그 예시(`ai_facilities` 표)를 읽지도 쓰지도 않고 Gemini도 부르지 않는다.
 
 **요청**
 
 ```
-GET /stations/705/facilities?lang=ko
+GET /stations/701/facilities?lang=en&situation=family_event
 ```
 
-`lang`은 필수: `ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `vi` (시설 이름·위치 안내 언어). `/meeting-station`의 `nearby_facilities`는 계속 `[]`이고, 앱은 추천역을 받은 뒤 이 API를 따로 부른다 (모임역 계산은 빠르게 두고 AI는 따로).
+| 쿼리 | 설명 |
+|---|---|
+| `lang` | 필수: `ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `vi`. 응답의 역 이름 언어만 정한다 (`ko`면 한국어, 그 밖에는 영어). 가게 이름은 언어와 관계없이 한국어다 |
+| `situation` | 모임 상황. 안 보내면 `default`. `default`, `family_event`, `celebration`, `drinks`, `study`, `date`, `travel`, `errands` 중 하나 (상황별 시설 종류: ASSUMPTIONS.md 표) |
 
-**응답 200**
+`/meeting-station`의 `nearby_facilities`는 계속 `[]`이고, 앱은 추천역을 받은 뒤 이 API를 따로 부른다.
+
+**응답 200** (가게 이름은 지어낸 예다. 실제 응답은 문서에도 옮기지 않는다)
 
 ```json
 {
-  "station": {"id": "705", "name": "모란"},
+  "station": {"id": "701", "name": "Meokgol"},
+  "situation": "family_event",
   "facilities": [
-    {"category": "cafe", "name": "모란커피", "detail": "2번 출구 · 도보 2분"},
-    {"category": "restaurant", "name": "모란시장할매순대국", "detail": "4번 출구 · 도보 5분"},
-    {"category": "convenience_store", "name": "CU 모란역점", "detail": "1번 출구 · 도보 1분"},
-    {"category": "pharmacy", "name": "온누리약국", "detail": "3번 출구 · 도보 3분"},
-    {"category": "restroom", "name": "역 안 공중화장실", "detail": "지하 1층 · 대합실 내"}
+    {"category": "florist", "name": "가나 꽃집", "name_romanized": "Gana Kkotjip", "distance_m": 150, "detail": "150 m", "place_url": "https://place.map.kakao.com/..."},
+    {"category": "bank", "name": "가상은행 먹골지점", "name_romanized": "Gasangeunhaeng Meokgoljijeom", "distance_m": 330, "detail": "330 m", "place_url": "https://place.map.kakao.com/..."},
+    {"category": "cafe", "name": "Test Coffee", "name_romanized": null, "distance_m": 20, "detail": "20 m", "place_url": "https://place.map.kakao.com/..."}
   ],
-  "ai_generated": true,
+  "source": "kakao",
+  "ai_generated": false,
   "cached": false
 }
 ```
@@ -298,12 +319,18 @@ GET /stations/705/facilities?lang=ko
 | 필드 | 설명 |
 |---|---|
 | `station` | 역 객체. `lang`이 `ko`면 한국어 이름, 그 밖에는 영어 이름 |
-| `facilities[].category` | `cafe`, `restaurant`, `convenience_store`, `pharmacy`, `restroom` 중 하나. 항상 이 순서, 종류마다 최대 1개. 앱은 이 값으로 아이콘·종류 이름을 정한다 |
-| `facilities[].name` / `detail` | 시설 이름 / 위치 안내 (`lang` 언어). AI가 만든 예시 |
-| `ai_generated` | 항상 `true`. AI가 만든 예시라는 표시 (개발자·API에서만 구분하는 값이라 앱 화면에는 쓰지 않는다) |
-| `cached` | 저장해 둔 예시를 다시 쓴 경우 `true`. 같은 역 + 같은 `lang`은 처음 한 번만 만든다 |
+| `situation` | 이 목록을 만든 모임 상황 |
+| `facilities` | 상황 표의 종류 순서, 종류 안에서는 가까운 순서. 종류마다 최대 2곳 (최대 8줄). 반경 800m 안에 없는 종류는 빠진다. 역 위치를 못 찾으면 `[]` (오류 아님). 앱은 이 순서 그대로 보여 준다 |
+| `facilities[].category` | 시설 종류 20개 중 하나: `cafe`, `restaurant`, `convenience_store`, `pharmacy`, `bank`, `parking`, `mart`, `hospital`, `public_office`, `attraction`, `florist`, `bakery`, `bar`, `karaoke`, `study_cafe`, `print_shop`, `cinema`, `shopping`, `currency_exchange`, `luggage_storage`. 앱은 이 값으로 아이콘·종류 이름을 정한다 |
+| `facilities[].name` | 가게 이름. 카카오의 한국어 이름 그대로 |
+| `facilities[].name_romanized` | 이름의 로마자 표기 (국어의 로마자 표기법, 서버의 코드 규칙). 한글이 없으면 `null`. 앱은 한국어가 아닌 화면에서 "이름 (로마자)"로 보여 준다 |
+| `facilities[].distance_m` | 역(이름이 같은 실제 역)에서의 거리, 미터 |
+| `facilities[].detail` | `"150 m"` 모양의 글자. 예전 앱이 보여 주던 값이라 남겨 둔다 |
+| `facilities[].place_url` | 카카오맵 장소 페이지 주소 |
+| `source` | 항상 `"kakao"`. 앱은 이때 목록 아래에 "장소 정보: 카카오맵"을 적는다 |
+| `ai_generated`, `cached` | 항상 `false`. 이미 설치된 예전 앱이 깨지지 않도록 남겨 둔 값 |
 
-**오류:** 없는 역 → 400 `STATION_NOT_FOUND`, `lang`이 위 6개가 아님 → 400 `VALIDATION_ERROR`, `lang` 없음 → 422 `INVALID_REQUEST`, Gemini 실패·시간 초과·시설용 키(`GEMINI_FACILITY_API_KEY`) 없음·답 모양이 틀림(번역은 한 번 더 불러도 항목 수·순서가 한국어와 다르거나 한글이 섞임) → 503 `AI_UNAVAILABLE` (저장하지 않으므로 다시 요청하면 새로 만든다).
+**오류:** 없는 역 → 400 `STATION_NOT_FOUND`, `lang`이 위 6개가 아님 → 400 `VALIDATION_ERROR` (`field: "lang"`), `situation`이 위 8개가 아님 → 400 `VALIDATION_ERROR` `{"field": "situation", "supported": [...]}`, `lang` 없음 → 422 `INVALID_REQUEST`, 서버에 카카오 키(`KAKAO_REST_API_KEY`) 없음·카카오 호출 실패(시간 초과, 401·403, 사용량 초과 등) → 503 `PLACES_UNAVAILABLE` (예전 AI 예시로 대신하지 않는다. 다시 요청하면 다시 부른다).
 
 ---
 
@@ -422,13 +449,14 @@ GET /stations/705/facilities?lang=ko
 | 400 | `SAME_STATION` | 출발역 = 도착역 | `/routes` | `{"station_id": "101"}` |
 | 400 | `INVALID_PARTICIPANT_COUNT` | 출발역이 2개 미만이거나 4개 초과 | `/meeting-station`, `/explain` | `{"count": 5, "min": 2, "max": 4}` |
 | 400 | `UNSUPPORTED_LANGUAGE` | 역 이름 `lang`이 ko·en이 아님 **(가안, 논의 필요 9)** | 전체 (`/explain`은 `request.lang`) | `{"lang": "ja", "supported": ["ko", "en"]}` |
-| 400 | `VALIDATION_ERROR` | `/explain`의 `type`·`lang`·`request` 값이 틀림 (4장), 주변 시설·챗봇의 `lang`이 틀림 (4-1·4-2장) | `/explain`, `/stations/{id}/facilities`, `/chat` | `{"field": "lang", "supported": [...]}` |
+| 400 | `VALIDATION_ERROR` | `/explain`의 `type`·`lang`·`request` 값이 틀림 (4장), 주변 시설의 `lang`·`situation`과 챗봇의 `lang`이 틀림 (4-1·4-2장) | `/explain`, `/stations/{id}/facilities`, `/chat` | `{"field": "lang", "supported": [...]}` |
 | 404 | `NOT_FOUND` | 없는 주소로 요청 (예: `GET /route`) | 전체 | 없음 |
 | 404 | `NO_ROUTE` | 두 역을 잇는 경로가 없음. 지금 데이터는 모든 역이 이어져 있어 나지 않는다 | `/routes` | `{"start_station_id": "101", "end_station_id": "207"}` |
 | 404 | `NO_MEETING_STATION` | 모든 참여자가 갈 수 있는 역이 없음. 지금 데이터에서는 나지 않는다 | `/meeting-station`, `/explain` | 없음 |
 | 405 | `METHOD_NOT_ALLOWED` | 주소는 있지만 허용하지 않는 방식 (예: `GET /routes`) | 전체 | 없음 |
 | 422 | `INVALID_REQUEST` | 필수 값 누락, 타입 오류(예: 숫자 역 ID), `criteria`의 잘못된 값, JSON 형식 오류 | 전체 | `{"field": "criteria"}` |
-| 503 | `AI_UNAVAILABLE` | Gemini 호출 실패·시간 초과·과부하, 서버에 API 키 없음, 주변 시설 답 모양이 틀림 | `/explain`, `/stations/{id}/facilities` | 없음 |
+| 503 | `AI_UNAVAILABLE` | Gemini 호출 실패·시간 초과·과부하, 서버에 API 키 없음 (AI 시설 안내는 시설용 키) | `/explain` | 없음 |
+| 503 | `PLACES_UNAVAILABLE` | 카카오 로컬 API 호출 실패(시간 초과, 401·403, 사용량 초과 등)·서버에 카카오 키 없음 (2026-12-02) | `/stations/{id}/facilities`, `/explain`(`type: "facilities"`) | 없음 |
 | 503 | `CHAT_UNAVAILABLE` | 챗봇 모델 실행기를 쓸 수 없음 (그 컴퓨터용 실행기가 없거나 안 돌아감, `docs/chatbot.md` 7장) | `/chat` | 없음 |
 | 500 | `INTERNAL_ERROR` | 그 밖의 서버 오류 | 전체 | 없음 |
 
@@ -545,7 +573,7 @@ ASSUMPTIONS.md에 아직 없는 내용이라 이 문서에서 정하지 않았�
 1. ~~**방향 표기**~~ → 확정 (2026-11-17). 각 이동 구간의 다음 역을 방면으로 사용한다. 순환선도 동일하다 (ASSUMPTIONS.md "방면 안내 확정 사항").
 2. ~~**모임역 기준별 계산식**~~ → 확정 (2026-11-17). ASSUMPTIONS.md "모임역 추천 확정 사항".
 3. ~~**모임역 입력 예외**~~ → 확정 (2026-11-17). 같은 출발역 중복 허용, 출발역이 모임역이 되어도 됨 (그 사람은 0초).
-4. ~~**주변 인프라**~~ → 확정 (2026-11-18). 실제 데이터 대신 역 이름을 바탕으로 Gemini가 만든 예시를 쓴다 (4-1장, ASSUMPTIONS.md "주변 시설"). `/meeting-station`의 `nearby_facilities`는 계속 `[]`.
+4. ~~**주변 인프라**~~ → 확정 (2026-11-18). 실제 데이터 대신 역 이름을 바탕으로 Gemini가 만든 예시를 쓴다. **2026-12-02에 바뀜**: 카카오 로컬 API로 찾은 실제 장소, 모임 상황별 종류 (4-1장, ASSUMPTIONS.md "주변 시설"). `/meeting-station`의 `nearby_facilities`는 계속 `[]`.
 5. **도착 예정 시각**: 시간표 데이터가 없어 기다리는 시간 없이 `출발 시각 + total_sec`로 계산한다. 이대로 둘지, `departure_time`이 없을 때 서버 현재 시각을 써도 되는지.
 6. ~~**`/explain` 지원 언어**~~ → 확정 (2026-11-16). `ko`, `en`, `ja`, `zh-Hans`, `zh-Hant`, `vi` (0장, 4장).
 7. **`/explain` 역 이름 표기**: 설명 언어가 ko·en이 아닐 때(예: `vi`) 역 이름을 영어 이름 그대로 쓸지, AI가 그 언어로 옮겨 적게 할지. AI가 옮겨 적으면 데이터에 없는 표기를 AI가 만드는 셈이다. 지금 구현은 `request.lang`의 이름을 그대로 쓴다 (옮겨 적지 않음).
