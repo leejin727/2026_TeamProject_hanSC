@@ -83,7 +83,9 @@ CREATE TABLE IF NOT EXISTS ai_explanations (
     PRIMARY KEY (cache_key, lang)
 );
 
--- 9. 주변 시설 AI 예시 캐시 — GET /stations/{id}/facilities가 채운다. load_db.py는 이 표를 건드리지 않는다.
+-- 9. 주변 시설 AI 예시 캐시 — load_db.py가 data/extra/ai_facilities.json으로 채운다.
+--    2026-12-02부터 GET /stations/{id}/facilities는 이 표를 읽지도 쓰지도 않는다 (카카오 실제 장소, 저장 안 함).
+--    표 정리는 다음 작업 (docs/db-schema.md 9번).
 --    실제 데이터가 아니라 역 이름을 바탕으로 AI가 만든 예시다 (ASSUMPTIONS.md 팀 결정 2026-11-18).
 --    위 7번 nearby_facilities(실제 데이터용, 비어 있음)와는 다른 표다.
 --    같은 역 + 같은 언어면 Gemini를 다시 부르지 않고 저장된 items를 쓴다 → 같은 역은 늘 같은 시설이 보인다.

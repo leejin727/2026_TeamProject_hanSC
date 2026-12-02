@@ -129,6 +129,7 @@ def test_invalid_lang_type_and_request(client, gemini):
     assert (code, name, details["field"]) == (400, "VALIDATION_ERROR", "lang")
     code, name, details = error(explain(client, type_="map"))
     assert (code, name, details["field"]) == (400, "VALIDATION_ERROR", "type")
+    assert details["supported"] == ["route", "meeting", "facilities"]  # facilities: AI 시설 안내 (test_facility_guide.py)
     response = explain(client, request={**ROUTE_REQUEST, "criteria": "fastest"})
     assert error(response) == (400, "VALIDATION_ERROR", {"field": "request.criteria"})
     assert gemini.calls == []

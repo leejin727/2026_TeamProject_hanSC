@@ -30,12 +30,13 @@ def _get_client() -> genai.Client:
     return _client
 
 
-def generate(system_prompt: str, user_prompt: str) -> str:
+def generate(system_prompt: str, user_prompt: str, *, facility_key: bool = False) -> str:
     """Gemini에게 설명 문장을 받아 온다.
 
+    facility_key=True면 주변 시설용 키(GEMINI_FACILITY_API_KEY)를 쓴다: AI 시설 안내(type=facilities, 2026-12-02).
     키가 없으면 MissingSettingError, 그 밖의 실패는 AIUnavailableError를 낸다.
     """
-    client = _get_client()
+    client = _get_facility_client() if facility_key else _get_client()
     try:
         response = client.models.generate_content(
             model=get_gemini_model(),
@@ -56,7 +57,8 @@ def generate(system_prompt: str, user_prompt: str) -> str:
     return text
 
 
-# ----- 주변 시설(AI 예시)용. 설명과 다른 키를 쓴다 (GEMINI_FACILITY_API_KEY) -----
+# ----- 주변 시설용. 설명과 다른 키를 쓴다 (GEMINI_FACILITY_API_KEY) -----
+# AI 시설 안내(generate의 facility_key=True)와 예전 예시 만들기 스크립트(generate_json)가 쓴다.
 
 _facility_client: genai.Client | None = None
 
@@ -73,7 +75,7 @@ def _get_facility_client() -> genai.Client:
 
 
 def generate_json(system_prompt: str, user_prompt: str, schema: object) -> str:
-    """Gemini에게 [schema] 모양의 JSON 글자를 받아 온다 (주변 시설용 키 사용).
+    """Gemini에게 [schema] 모양의 JSON 글자를 받아 온다 (주변 시설용 키 사용, 예전 예시 만들기 스크립트).
 
     모양이 맞는지는 부르는 쪽에서 다시 확인한다. 실패는 generate()와 같은 오류를 낸다.
     """

@@ -1,26 +1,20 @@
-"""GET /stations/{station_id}/facilities 처리: 캐시 조회 → 없으면 Gemini로 예시 생성 → 저장 → 응답.
+"""예전 주변 시설 AI 예시 만들기 (Gemini). 2026-12-02부터 API는 이 예시를 쓰지 않는다.
 
-주변 시설은 AI가 만든 예시다. 앱 화면에는 이 사실을 표시하지 않고, API의 ai_generated 값으로만 구분한다
-(2026-11-25 이진 결정. 예시를 쓰기로 한 처음 결정은 ASSUMPTIONS.md 팀 결정 2026-11-18).
+GET /stations/{station_id}/facilities는 이제 카카오 로컬 API로 찾은 실제 장소를 준다 (app/places/).
+이 파일은 미리 만들기 스크립트(scripts/generate_facilities.py)와 그 테스트가 쓰므로 남겨 둔다.
+예시 파일(data/extra/ai_facilities.json)·load_db.py와 함께 다음 작업에서 정리한다.
 
-언어가 달라도 같은 가게가 보이도록, 한국어 목록을 먼저 만들고 다른 언어는 그 목록을 번역한다 (2026-11-25).
-예전에는 언어마다 따로 만들어서, 같은 역의 카페가 한국어·영어·일본어에서 서로 다른 가게였다.
+예전 방식: 한국어 목록을 먼저 만들고 다른 언어는 그 목록을 번역한다 (2026-11-25).
+그래서 언어가 달라도 같은 가게였다.
 """
 
 import logging
 import re
 from typing import Literal
 
-import psycopg
-from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from app.ai import client, prompts
-from app.api.common import check_station, station_ref
-from app.config import MissingSettingError
-from app.db.connection import connect
-from app.errors import AppError
-from app.routing.graph_builder import Network
 
 logger = logging.getLogger("subfit")
 
@@ -43,45 +37,10 @@ class Facility(BaseModel):
 _FACILITY_LIST = TypeAdapter(list[Facility])
 
 
-def facilities(network: Network, station_id: str, lang: str) -> dict:
-    if lang not in FACILITY_LANGS:
-        raise AppError(400, "VALIDATION_ERROR", f"지원하지 않는 언어입니다: {lang}",
-                       {"field": "lang", "supported": list(FACILITY_LANGS)})
-    check_station(network, station_id)  # 없는 역 → 400 STATION_NOT_FOUND
-
-    # 역 이름 데이터는 한국어·영어만 있다. 다른 언어로 볼 때는 영어 이름을 보여 준다.
-    station = station_ref(network, station_id, "ko" if lang == "ko" else "en")
-
-    items = load_cached(station_id, lang)
-    cached = items is not None
-    if items is None:
-        name_ko, name_en = network.names[station_id]
-        try:
-            if lang == "ko":
-                items = generate_korean(name_ko)
-            else:
-                items = translate(_korean_list(station_id, name_ko), name_en, lang)
-        except (MissingSettingError, client.AIUnavailableError, ValueError) as e:
-            logger.warning("주변 시설 생성 실패: %s", e)  # 원인(키 없음, 시간 초과, 모양 틀림)은 서버 로그에만
-            raise AppError(503, "AI_UNAVAILABLE", "지금은 주변 시설 정보를 만들 수 없습니다") from e
-        save_cached(station_id, lang, items)
-
-    return {"station": station, "facilities": items, "ai_generated": True, "cached": cached}
-
-
-def _korean_list(station_id: str, name_ko: str) -> list[dict]:
-    """번역할 한국어 목록. 저장된 것이 있으면 그대로 쓰고, 없으면 만들어 저장한다."""
-    korean = load_cached(station_id, "ko")
-    if korean is None:
-        korean = generate_korean(name_ko)
-        save_cached(station_id, "ko", korean)
-    return korean
-
-
 def generate_korean(name_ko: str) -> list[dict]:
     """Gemini로 역 하나의 한국어 시설 예시를 만든다. 다른 언어는 이 목록을 번역한다 (translate).
 
-    서버와 미리 만들기 스크립트(scripts/generate_facilities.py)가 같이 쓴다.
+    미리 만들기 스크립트(scripts/generate_facilities.py)가 쓴다.
     키가 없으면 MissingSettingError, Gemini 실패는 client.AIUnavailableError, 답이 틀리면 ValueError.
     """
     system_prompt, user_prompt = prompts.facilities_prompt(name_ko)
@@ -144,29 +103,3 @@ def _clean(text: str) -> list[dict]:
     if not items:
         raise ValueError("Gemini가 시설을 하나도 주지 않았습니다")
     return items
-
-
-# ----- ai_facilities 테이블 (schema.sql). DB를 못 쓰면 캐시 없이 계속 진행한다 -----
-
-def load_cached(station_id: str, lang: str) -> list[dict] | None:
-    try:
-        with connect() as conn:
-            row = conn.execute(
-                "SELECT items FROM ai_facilities WHERE station_id = %s AND lang = %s", (station_id, lang)
-            ).fetchone()
-    except (psycopg.Error, MissingSettingError) as e:
-        logger.warning("주변 시설 캐시 조회 실패 (캐시 없이 진행): %s", e)
-        return None
-    return row[0] if row else None
-
-
-def save_cached(station_id: str, lang: str, items: list[dict]) -> None:
-    try:
-        with connect() as conn:
-            conn.execute(
-                "INSERT INTO ai_facilities (station_id, lang, items) VALUES (%s, %s, %s) "
-                "ON CONFLICT (station_id, lang) DO NOTHING",
-                (station_id, lang, Jsonb(items)),
-            )
-    except (psycopg.Error, MissingSettingError) as e:
-        logger.warning("주변 시설 캐시 저장 실패: %s", e)

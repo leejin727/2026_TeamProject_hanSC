@@ -49,5 +49,10 @@
         <intent>
             <action android:name="android.speech.RecognitionService"/>
         </intent>
+        <!-- 카카오맵 장소 페이지(https)를 열 앱(브라우저, 카카오맵)을 찾을 수 있게 한다 (Android 11 이상, url_launcher 패키지). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
     </queries>
 </manifest>
